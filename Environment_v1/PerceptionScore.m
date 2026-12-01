@@ -23,6 +23,11 @@ classdef PerceptionScore < matlab.System
     %   * detections are matched to those cones one-to-one, gate MatchGate;
     %     matched = TP, unmatched detection = FP, unmatched cone = FN.
     %
+    % Pose lag: Unreal delivers each LiDAR scan PoseLag scan periods after the pose it
+    % was taken at (measured, see lidarCfg.poseLagScans in sim_params.m, and the same
+    % setting in LidarPostProcess). The scan is therefore scored against the pose from
+    % PoseLag scans ago, so the truth lines up with the cloud even at speed.
+    %
     % Where is the LiDAR? The truth is in world coordinates, the detections in
     % the sensor frame, so the block needs the LiDAR position relative to the
     % pose point. The Unreal "Front bumper" mount does not report it, so by
@@ -43,6 +48,7 @@ classdef PerceptionScore < matlab.System
         SensorOffset = [1.3 0]     % LiDAR [x fwd, y left] from the pose point [m]; fixed value if AutoCalibrate is off
         MaxTruth     = 100         % size of the truth output
         MaxCones     = 150         % size of the cones input
+        PoseLag      = 1           % scans: Unreal delivers each scan this many scan periods after its pose (keep equal to LidarPostProcess)
     end
 
     properties (Access = private)
@@ -52,6 +58,8 @@ classdef PerceptionScore < matlab.System
         TruthCls       % [n x 1] 0 blue, 1 yellow, 2 orange
         DistXY         % [m x 2] distractors (spare cones, timekeeping), world frame
         Track
+        Hist           % [3 x (PoseLag+1)] recent poses, oldest first
+        HasHist = false
         T              % running totals
     end
 
@@ -69,9 +77,25 @@ classdef PerceptionScore < matlab.System
                 'bandTP', [0 0 0], 'bandN', [0 0 0]);
             obj.Off = obj.SensorOffset;
             obj.Calibrated = ~obj.AutoCalibrate;
+            obj.Hist = zeros(3, max(obj.PoseLag, 0) + 1);
+            obj.HasHist = false;
+        end
+
+        function resetImpl(obj)
+            obj.Hist = zeros(3, max(obj.PoseLag, 0) + 1);
+            obj.HasHist = false;
         end
 
         function [stats, truth, fp] = stepImpl(obj, ptCloud, cones, pose)
+            % the scan in hand was taken at the OLDEST pose in the history
+            pose = double(pose(:));
+            if ~obj.HasHist
+                obj.Hist = repmat(pose, 1, max(obj.PoseLag, 0) + 1);
+                obj.HasHist = true;
+            end
+            obj.Hist = [obj.Hist(:, 2:end), pose];
+            pose = obj.Hist(:, 1);
+
             xyz = reshape(ptCloud, [], 3);
             xyz = xyz(all(isfinite(xyz), 2) & any(xyz ~= 0, 2), :);
             if ~obj.Calibrated
@@ -162,7 +186,18 @@ classdef PerceptionScore < matlab.System
                 'meanPosErr_m', t.errSum / max(t.tp, 1), 'biasXY_m', t.bias / max(t.tp, 1), ...
                 'colourAccuracy', t.colourOK / max(t.tp, 1), ...
                 'recallByDistance', t.bandTP ./ max(t.bandN, 1), 'falsePosOnDistractors', t.distFP);
+            try rep.speed_mps = evalin('base', 'testDrive.speed'); catch, rep.speed_mps = NaN; end
+            rep.created = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
             assignin('base', 'perceptionScoreReport', rep);
+            try   % keep every run's report: results/score_<track>_<speed>mps_<time>.mat
+                folder = fullfile(fileparts(mfilename('fullpath')), 'results');
+                if ~exist(folder, 'dir'), mkdir(folder); end
+                perceptionScoreReport = rep; %#ok<NASGU>
+                save(fullfile(folder, sprintf('score_%s_%gmps_%s.mat', rep.track, rep.speed_mps, rep.created)), ...
+                    'perceptionScoreReport');
+            catch err
+                fprintf(2, 'PerceptionScore: could not save the report: %s\n', err.message);
+            end
             fprintf('\n===== Perception score: %s (%d scans) =====\n', rep.track, rep.scans);
             fprintf('  visible cones (summed over scans) %d\n', rep.visibleCones);
             fprintf('  TP %d   FP %d   FN %d\n', rep.TP, rep.FP, rep.FN);

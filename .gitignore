@@ -1,0 +1,22 @@
+# Simulink / MATLAB generated (rebuilt on every run)
+slprj/
+*.slxc
+*.asv
+*.autosave
+*.mexw64
+*.mexa64
+*.mexmaca64
+
+# Python
+__pycache__/
+*.pyc
+
+# Local backups of models
+*.bak
+
+# Output of simulation runs
+Environment_v1/results/
+
+# Machine-specific
+.DS_Store
+Thumbs.db

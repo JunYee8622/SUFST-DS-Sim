@@ -111,8 +111,7 @@ fprintf('sim_params: track "%s" loaded (%d cones, %d other objects)\n', ...
 %% ===== 5. Vehicle dynamics =====    (later - from VD group)
 
 %% ===== 6. Evaluation =====
-% Scoring of the perception output (Cone Scorer block). The scoreboard is shown and
-% saved to results/ at the end of every run.
-P.score.maxRange = 30;      % only cones within this distance of the sensor are scored [m]
-P.score.gate     = 0.5;     % a detection within this distance of a cone is a match [m]
-P.score.minHits  = 3;       % a cone counts only if the LiDAR hit it with this many points
+% Scoring of the perception output is done by the Perception Score block (PerceptionScore.m);
+% its settings are block parameters. perception/evaluate.py grades the same way offline.
+% Both must use the same rules (30 m range, 3 hits, 0.25 m hit radius, 0.5 m gate);
+% perception/test_scoring_rules.py fails if they drift apart.

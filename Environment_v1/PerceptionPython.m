@@ -20,6 +20,7 @@ classdef PerceptionPython < matlab.System
 
     properties (Nontunable)
         PythonFile   = 'perception/perception.py'  % path to the .py file
+        PythonExecutable = ''                      % python.exe to use (3.9-3.12 with numpy); empty = SUFST_PYTHON or MATLAB's pyenv
         FunctionName = 'detect'                    % function the block calls
         MaxCones     = 150                         % size of the cones output
         Ts           = 0.1                         % scan period [s]
@@ -37,33 +38,45 @@ classdef PerceptionPython < matlab.System
             [folder, modName] = fileparts(file);
 
             pe = pyenv;
+            % Which Python? The block setting, else the SUFST_PYTHON environment variable,
+            % else whatever MATLAB's pyenv already points at.
+            wanted = char(obj.PythonExecutable);
+            if isempty(wanted), wanted = getenv('SUFST_PYTHON'); end
             if pe.Status == "NotLoaded"
                 % numpy's Intel OpenMP/MKL (libiomp5md.dll, e.g. from ArcGIS
                 % Pro's Python) clashes with MATLAB's own copy and abort()s
                 % MATLAB inside dgemm. Allow both runtimes to coexist. Must be
                 % set BEFORE Python is first loaded in this MATLAB session.
                 setenv('KMP_DUPLICATE_LIB_OK', 'TRUE');
-                % MATLAB can only pass arrays to Python 3.9-3.12 (libmwbuffer).
-                fallback = 'C:\Apps\Anaconda3\envs\soton-env\python.exe';
-                v = sscanf(char(pe.Version), '%d.%d');
-                if (numel(v) < 2 || v(1) ~= 3 || v(2) < 9 || v(2) > 12) ...
-                        && isfile(fallback)
-                    % No usable Python configured: select the known-good env
-                    % (allowed because Python is not loaded yet).
-                    pe = pyenv('Version', fallback);
-                    v = sscanf(char(pe.Version), '%d.%d');
+                if ~isempty(wanted)
+                    if ~isfile(wanted)
+                        error('PerceptionPython:noPython', ...
+                            'Python executable not found: %s (PythonExecutable setting or SUFST_PYTHON)', wanted);
+                    end
+                    % allowed because Python is not loaded yet
+                    pe = pyenv('Version', wanted);
                 end
+                % MATLAB can only pass arrays to Python 3.9-3.12 (libmwbuffer).
+                v = sscanf(char(pe.Version), '%d.%d');
                 if numel(v) < 2 || v(1) ~= 3 || v(2) < 9 || v(2) > 12
                     error('PerceptionPython:pythonVersion', ...
                         ['MATLAB is using Python "%s" (%s), which cannot exchange ' ...
-                         'arrays with MATLAB. Pick Python 3.9-3.12 with numpy, e.g. ' ...
-                         'pyenv(''Version'', ''%s'') then restart MATLAB.'], ...
-                        char(pe.Version), char(pe.Executable), strrep(fallback, '\', '\\'));
+                         'arrays with MATLAB. Use Python 3.9-3.12 with numpy: set the block''s ' ...
+                         'PythonExecutable, or the SUFST_PYTHON environment variable, or run ' ...
+                         'pyenv(''Version'', ''<path to python.exe>'') and restart MATLAB.'], ...
+                        char(pe.Version), char(pe.Executable));
                 end
-            elseif ~strcmp(getenv('KMP_DUPLICATE_LIB_OK'), 'TRUE')
-                warning('PerceptionPython:pythonAlreadyLoaded', ...
-                    ['Python was loaded before KMP_DUPLICATE_LIB_OK was set; ' ...
-                     'MATLAB may crash in numpy. Restart MATLAB and run again.']);
+            else
+                if ~strcmp(getenv('KMP_DUPLICATE_LIB_OK'), 'TRUE')
+                    warning('PerceptionPython:pythonAlreadyLoaded', ...
+                        ['Python was loaded before KMP_DUPLICATE_LIB_OK was set; ' ...
+                         'MATLAB may crash in numpy. Restart MATLAB and run again.']);
+                end
+                if ~isempty(wanted) && ~strcmpi(wanted, char(pe.Executable))
+                    warning('PerceptionPython:pythonAlreadyLoaded', ...
+                        'Python is already loaded from %s; ignoring %s. Restart MATLAB to switch.', ...
+                        char(pe.Executable), wanted);
+                end
             end
             if pe.Status == "NotLoaded"
                 fprintf('PerceptionPython: starting Python %s (%s)\n', ...

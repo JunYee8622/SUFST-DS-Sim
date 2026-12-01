@@ -63,11 +63,11 @@ Main project: `Environment_v1/` (open `Driverless_Simulink.prj`; `sim_params.m` 
 | LiDAR post-processing: 40-ring selection, sweep motion distortion, range limits, noise, per-point time, ego velocity | `LidarPostProcess.m` (System block) | Written and wired |
 | Python perception block | `PerceptionPython.m` (System block) | Written and wired; needs MATLAB's Python (3.9–3.12 with numpy) |
 | Baseline detector (ground removal + clustering, numpy only) | `perception/perception.py` | Working example for perception to replace |
-| Live scoring | `PerceptionScore.m` (System block, in the model) | Wired |
+| Live scoring (the only MATLAB scorer) | `PerceptionScore.m` (System block, in the model) | Wired; scores each scan against the pose it was taken at (pose lag); saves every run's report to `results/` |
 | Live viewers | `CameraViewer3D.m`, `PointCloudViewer.m` | Wired |
 | Offline grader (no MATLAB) | `perception/evaluate.py` | Working; simplified sensor model (see limits below) |
 | Standalone ray-cast LiDAR and viewers (no Unreal) | `lidar_raycast.m`, `view_lidar_scan.m`, `live_scan_view.m` | Used for quick checks |
-| Newer scorer with scoreboard, saved reports | `ConeScorer.m`, `showScoreboard.m` | **Not in the model.** Overlaps with `PerceptionScore.m`; one of them should be dropped |
+| Rule check: fails if the MATLAB scorer, the model and `evaluate.py` use different scoring rules or pose lag | `perception/test_scoring_rules.py` | Runs without MATLAB: `python test_scoring_rules.py` |
 | Dashboard installer | `add_perception_dashboard.m` | Adds the score and viewer blocks to a model (already applied to the current model) |
 
 Older prototypes sit beside the main project and are not part of the current design: `Perception Simulator/` (earlier model plus `track_to_path.m`) and `Autocross & Skidpad Simulation/`.
@@ -88,8 +88,8 @@ Older prototypes sit beside the main project and are not part of the current des
    ```
 
    Declaring fewer arguments is fine. The clouds are **not** de-skewed, like the real Hesai driver; `perception.py` shows how to use `timestamp` and `ego`.
-3. Press Run in Simulink. The file is re-imported at every simulation start, so there is no need to restart MATLAB.
-4. Read the score in the live viewer and in `perceptionScoreReport` in the workspace when the run ends.
+3. The first time, tell MATLAB which Python to use (3.9–3.12 with numpy): set the Perception (Python) block's `PythonExecutable`, or the `SUFST_PYTHON` environment variable, or run `pyenv('Version', '<path to python.exe>')` before starting a simulation. Then press Run in Simulink. The file is re-imported at every simulation start, so there is no need to restart MATLAB.
+4. Read the score in the live viewer and in `perceptionScoreReport` in the workspace when the run ends. The same report is saved to `Environment_v1/results/score_<track>_<speed>mps_<time>.mat`.
 
 To check an algorithm without MATLAB:
 
@@ -159,7 +159,7 @@ Both scorers (live and offline) use the same rules:
 - Left/right accuracy is reported but not graded: LiDAR alone cannot see colour, and simulated intensity is not realistic.
 - False positives that sit on a distractor are counted separately.
 
-Settings live in `sim_params.m` (`P.score`: `maxRange`, `gate`, `minHits`) and at the top of `evaluate.py`.
+Settings live in two places only: the parameters of the Perception Score block (`PerceptionScore.m`) and the constants at the top of `evaluate.py`. `perception/test_scoring_rules.py` fails if they differ. The live scorer also uses the same pose lag as `LidarPostProcess` (`lidarCfg.poseLagScans`), so the truth lines up with the cloud at speed.
 
 **Live scoring.** The `Perception Score` block compares detections with the true cones every scan and, when the run stops, prints a report and stores it as `perceptionScoreReport` in the workspace. The `Camera View 3D` block shows a chase-camera view of the cloud with detected cones drawn as 3D cones and a live panel (detected, on track, found, missed, false detections). Rings: green = true cone found, red with a pin = visible but missed, magenta pin = detection with no cone. Camera defaults are read from the Scene Configuration block; `CameraPos` and `CameraPitch` on the block change them. The LiDAR's x offset from the pose point is found from the first scan; if almost no cone lines up at any offset it warns, which usually means mirrored Y or the wrong yaw units.
 
@@ -198,28 +198,25 @@ The intended way to get there without a second code path: keep `detect()` as the
 
 ## Open issues and risks
 
-1. **Two scorers.** `PerceptionScore.m` (in the model) and `ConeScorer.m` + `showScoreboard.m` (not in the model, saves reports to `results/`) do the same job, and `evaluate.py` repeats the rules a third time. Pick one MATLAB scorer, and add a check that it and `evaluate.py` give the same numbers on the same scan.
-2. **Offline grader is easier than the sim.** Add sweep distortion and pass `timestamp` and `ego` in `evaluate.py`; make its sensor height match `lidarCfg.mountOffset`.
-3. **Coordinate check.** The Unreal init script flips Y; confirm on the acceleration track that blue cones appear on the car's left.
-4. **Yaw units.** Confirm what the vehicle block expects (`track_to_path` outputs degrees by default).
-5. **Row order of the LiDAR grid.** Confirm the top row is +15° (ring 0 = top beam is what `detect()` promises).
-6. **Reflectivity.** Check whether the block outputs 0–1 or 0–255, and whether cone materials give realistic intensity. Colour classification from intensity is probably not testable in sim.
-7. **Cone shapes.** Cones are Unreal primitive shapes with approximate sizes, not the real cone mesh.
-8. **Python setup.** `PerceptionPython.m` needs Python 3.9–3.12 with numpy and has a hardcoded fallback path (`C:\Apps\Anaconda3\envs\soton-env\python.exe`) that only exists on one machine; make it a setting.
-9. **Hardware.** The laptop has an Intel Xe GPU and no NVIDIA card, which may limit Unreal performance.
-10. **Rule dimensions.** Values marked CHECK in `generate_fs_tracks.m` still need verifying against FS Rules chapter D.
-11. **Repo hygiene.** Generated files (`slprj/`, `*.slxc`, `__pycache__/`) and `.bak` model copies are committed; add a `.gitignore`.
-12. **No real-LiDAR check yet.** Compare point density on a cone at 5, 10 and 20 m with a real Pandar40P recording before trusting scores as a prediction for the car.
+1. **Offline grader is easier than the sim.** Add sweep distortion and pass `timestamp` and `ego` in `evaluate.py`; make its sensor height match `lidarCfg.mountOffset`.
+2. **Coordinate check.** The Unreal init script flips Y; confirm on the acceleration track that blue cones appear on the car's left.
+3. **Yaw units.** Confirm what the vehicle block expects (`track_to_path` outputs degrees by default).
+4. **Row order of the LiDAR grid.** Confirm the top row is +15° (ring 0 = top beam is what `detect()` promises).
+5. **Reflectivity.** Check whether the block outputs 0–1 or 0–255, and whether cone materials give realistic intensity. Colour classification from intensity is probably not testable in sim.
+6. **Cone shapes.** Cones are Unreal primitive shapes with approximate sizes, not the real cone mesh.
+7. **Hardware.** The laptop has an Intel Xe GPU and no NVIDIA card, which may limit Unreal performance.
+8. **Rule dimensions.** Values marked CHECK in `generate_fs_tracks.m` still need verifying against FS Rules chapter D.
+9. **No real-LiDAR check yet.** Compare point density on a cone at 5, 10 and 20 m with a real Pandar40P recording before trusting scores as a prediction for the car.
 
 ## Next steps
 
 The next milestone is a clean recorded end-to-end run on each track at 5, 10 and 15 m/s with the baseline detector, with scores saved, so perception has a reference to beat.
 
-1. Run the full Simulink model on each track; do the mirroring and yaw checks (issues 3–5).
-2. Settle on one scorer and align it with `evaluate.py` (issues 1–2).
+1. Run the full Simulink model on each track; do the mirroring and yaw checks (issues 2–4).
+2. Make `evaluate.py` as hard as the sim: sweep distortion, `timestamp` and `ego` (issue 1).
 3. Bring the driving path (`track_to_path`) into the current model with laps and run-out.
 4. Hand perception the project and `perception.py`, and agree the pass marks in `evaluate.py`.
-5. Compare against a real Pandar40P recording (issue 12).
+5. Compare against a real Pandar40P recording (issue 9).
 6. Build the ROS 2 interface and rosbag export (see above).
 
 ### FSG 2027 deadlines (projected from the 2026 handbook — confirm against the 2027 handbook)
