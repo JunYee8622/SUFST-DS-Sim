@@ -4,7 +4,7 @@
 
 %% ===== 0. Simulation =====
 P.dt   = 0.05;          % simulation step [s]
-P.tEnd = 40;            % stop time [s]
+% P.tEnd (stop time) is set further down, from the track length and testDrive.speed
 
 %% ===== 1. Environment =====
 % Track (change the name to switch event):
@@ -97,10 +97,17 @@ testDrive.ds     = 0.25;      % centre path spacing [m] (from generate_fs_tracks
 testDrive.speed  = 5;         % [m/s]
 testDrive.closed = double(any(strcmp(trackMeta.event, {'autocross', 'trackdrive'})));
 
-clear T names elems i k isCone geom   % tidy up temporary variables
+% Stop time: long enough to drive the whole event once at testDrive.speed
+% (closed tracks: nLaps laps). The model uses it if its Stop time is set to P.tEnd
+% (Model Settings > Solver > Stop time). Lower it for a quicker test.
+pathLen = sum(vecnorm(diff(testDrive.centre), 2, 2));
+if testDrive.closed, pathLen = pathLen * trackMeta.nLaps; end
+P.tEnd = ceil(pathLen / testDrive.speed);
 
-fprintf('sim_params: track "%s" loaded (%d cones, %d other objects)\n', ...
-    P.trackName, size(cones, 1), size(objects, 1) - size(cones, 1));
+clear T names elems i k isCone geom pathLen   % tidy up temporary variables
+
+fprintf('sim_params: track "%s" loaded (%d cones, %d other objects), stop time %d s at %g m/s\n', ...
+    P.trackName, size(cones, 1), size(objects, 1) - size(cones, 1), P.tEnd, testDrive.speed);
 
 %% ===== 2. Perception =====          (later)
 

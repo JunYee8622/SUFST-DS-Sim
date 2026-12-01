@@ -22,7 +22,7 @@ flowchart LR
         CSV["Track CSV<br/>x, y, type"] --> UE["Unreal scene<br/>ground plate + one cone per CSV row"]
         CSV --> DRIVE["Test driver<br/>car follows centreline"]
         DRIVE --> VEH["Simulation 3D Vehicle"]
-        UE --> LIDAR["Simulation 3D Lidar<br/>121 x 1800 grid"]
+        UE --> LIDAR["Simulation 3D Lidar<br/>40 x 1800 beams"]
         VEH --> LIDAR
     end
     subgraph SENSOR["Sensor model"]
@@ -74,7 +74,7 @@ Older prototypes sit beside the main project and are not part of the current des
 
 ## How perception uses it
 
-1. Open the project in MATLAB and pick a track in `sim_params.m` (`P.trackName`).
+1. Open the project in MATLAB, pick a track and speed in `sim_params.m` (`P.trackName`, `testDrive.speed`), save, and run `sim_params` in the Command Window. It only runs by itself when the project opens, so after an edit it must be run again, or the model keeps using the previous track. It also sets `P.tEnd`, the time to drive the whole event once; the model's Stop time must be set to `P.tEnd` (Model Settings > Solver) for that to be used, otherwise it stays at the fixed 30 s.
 2. Edit `Environment_v1/perception/perception.py` (or point the Perception (Python) block at another file). Keep this signature:
 
    ```python
@@ -104,7 +104,7 @@ Pass marks are the `LIMITS` at the top of `evaluate.py`: recall ≥ 90 %, precis
 
 ## Pandar40P sensor model
 
-The Simulation 3D Lidar block produces a 1/3° grid (121 rows, −25° to +15°) with 1800 columns. `PerceptionPython` treats the row index as the channel number, so the cloud handed to perception follows the 40 design elevations in `lidarCfg.elev`. Values come from the Pandar40P user manual (v402, April 2025).
+The Simulation 3D Lidar block is set to sample exactly the 40 Pandar40P design elevations (`VerticalSampleAngles = lidarCfg.elev`) at 1800 azimuths (`HorizontalSampleAngles = lidarCfg.az`), so each row of the cloud is one channel and `PerceptionPython` passes the row index as the ring number. Values come from the Pandar40P user manual (v402, April 2025).
 
 | Property | Real Pandar40P | Simulation setting |
 | --- | --- | --- |
