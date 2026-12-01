@@ -26,8 +26,8 @@ classdef PointCloudViewer < matlab.System
         GroundTol   = 0.04       % points higher than this above the ground are "objects" [m]
         ThinGround  = 4          % draw every n-th ground point (speed)
         TopDown     = true       % true = bird's-eye view, false = oblique 3-D view
-        DrawEvery   = 3          % redraw only every n-th scan (1 = every scan). Drawing is slow;
-                                 % the score is not affected, only how often this window updates
+        DrawEvery   = 1          % redraw only every n-th scan (1 = every scan, about 5-15 ms per draw).
+                                 % Raise it if the run is too slow; the score is not affected
         Ts          = 0.1        % [s] scan period (one update per LiDAR scan)
     end
 

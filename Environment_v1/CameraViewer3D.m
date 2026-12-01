@@ -32,8 +32,8 @@ classdef CameraViewer3D < matlab.System
         GroundTol    = 0.04           % points higher than this above the ground are objects [m]
         ThinGround   = 4              % draw every n-th ground point (speed)
         ClaimRadius  = 0.35           % return within this of a detection belongs to it [m]
-        DrawEvery    = 3              % redraw the figure only every n-th scan (1 = every scan). Drawing is slow;
-                                      % the score is not affected, only how often this window updates
+        DrawEvery    = 1              % redraw the figure only every n-th scan (1 = every scan, about 40 ms per draw).
+                                      % Raise it if the run is too slow; the score is not affected
         Ts           = 0.1            % [s] scan period (one update per LiDAR scan, not per 0.05 s step)
     end
 
@@ -108,9 +108,15 @@ classdef CameraViewer3D < matlab.System
             obj.placeCamera(1.3);                       % refined every scan once the LiDAR position is known
             ax.CameraViewAngle = 2 * atand(tand(obj.HorizontalFOV / 2) * 9 / 16);   % vertical FOV, 16:9
 
-            obj.hHud = annotation(obj.Fig, 'textbox', [0.015 0.77 0.52 0.21], 'String', 'waiting for first scan', ...
-                'Color', 'w', 'FontName', 'Consolas', 'FontSize', 11, 'EdgeColor', 'none', ...
-                'BackgroundColor', [0 0 0], 'FaceAlpha', 0.55, 'Interpreter', 'none', 'FitBoxToText', 'off');
+            % Drawing cost: a text object inside the axes updates much faster than a figure
+            % annotation text box (about 20 ms per draw less), and the fixed chase camera needs
+            % neither the mouse interactions nor the axes toolbar, which also redraw every scan.
+            obj.hHud = text(ax, 0.015, 0.985, 'waiting for first scan', 'Units', 'normalized', ...
+                'VerticalAlignment', 'top', 'HorizontalAlignment', 'left', 'Clipping', 'off', ...
+                'Color', 'w', 'FontName', 'Consolas', 'FontSize', 11, 'Margin', 6, ...
+                'BackgroundColor', [0.03 0.04 0.05], 'Interpreter', 'none', 'HitTest', 'off');
+            try disableDefaultInteractivity(ax); catch, end
+            try ax.Toolbar.Visible = 'off'; catch, end
             annotation(obj.Fig, 'textbox', [0.015 0.015 0.97 0.05], 'EdgeColor', 'none', 'Interpreter', 'none', ...
                 'Color', [0.75 0.78 0.85], 'FontSize', 9, 'VerticalAlignment', 'middle', ...
                 'String', ['cone model = detected   |   green ring = found   |   red ring + pin = MISSED   |   ' ...
