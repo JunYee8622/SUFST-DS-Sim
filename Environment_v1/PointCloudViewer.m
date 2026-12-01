@@ -26,6 +26,9 @@ classdef PointCloudViewer < matlab.System
         GroundTol   = 0.04       % points higher than this above the ground are "objects" [m]
         ThinGround  = 4          % draw every n-th ground point (speed)
         TopDown     = true       % true = bird's-eye view, false = oblique 3-D view
+        DrawEvery   = 3          % redraw only every n-th scan (1 = every scan). Drawing is slow;
+                                 % the score is not affected, only how often this window updates
+        Ts          = 0.1        % [s] scan period (one update per LiDAR scan)
     end
 
     properties (Access = private)
@@ -87,6 +90,10 @@ classdef PointCloudViewer < matlab.System
             if mod(obj.Count, 10) == 1
                 obj.applyLimits();     % MATLAB can rescale the axes; put the zoom back
             end
+            if obj.DrawEvery > 1 && mod(obj.Count - 1, obj.DrawEvery) ~= 0
+                return;                % skip this scan's drawing
+            end
+            perfTimer('start', 'lidarview');
 
             xyz = reshape(ptCloud, [], 3);
             xyz = xyz(all(isfinite(xyz), 2) & any(xyz ~= 0, 2), :);
@@ -112,10 +119,15 @@ classdef PointCloudViewer < matlab.System
                 'LiDAR view   |   scan %d   |   %d points, %d above ground   |   %d cones detected', ...
                 obj.Count, size(xyz, 1), nObj, size(c, 1)));
             drawnow limitrate;
+            perfTimer('stop', 'lidarview');
         end
 
         function releaseImpl(~)
             % leave the figure open so the last scan can be inspected
+        end
+
+        function sts = getSampleTimeImpl(obj)
+            sts = createSampleTime(obj, 'Type', 'Discrete', 'SampleTime', obj.Ts);
         end
 
         function num = getNumInputsImpl(~),  num = 2; end

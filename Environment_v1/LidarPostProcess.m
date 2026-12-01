@@ -43,6 +43,11 @@ classdef LidarPostProcess < matlab.System
         SensorOffset  = [1.2 0] % [x y] sensor position in the car frame, from the pose reference [m]
         Distortion    = 1       % 1 = motion distortion on, 0 = off (instantaneous snapshot)
         PoseLag       = 1       % scans: Unreal delivers each scan this many scan periods after the pose (measured)
+        EgoBox        = [-2.0 0.15 -0.9 0.9]  % [xmin xmax ymin ymax] in the sensor frame [m]: returns from the car's own
+                                % body are dropped. The LiDAR mount point is inside the car mesh, so about 15,000 of the
+                                % 45,000 points per scan are the car itself (measured on real scans), a dense blob
+                                % right behind the sensor that no cone can be in. Set [] to keep them. Re-measure
+                                % if the mount point (lidarCfg.mountOffset) changes.
     end
 
     properties (Access = private)
@@ -62,6 +67,7 @@ classdef LidarPostProcess < matlab.System
         end
 
         function [ptOut, reflOut, tPoint, ptRef, ego] = stepImpl(obj, pt, refl, pose)
+            perfTimer('tick', 'scan');  perfTimer('start', 'post');   % run-time report, see perfTimer.m
             pose = double(pose(:));
             assert(numel(pose) == 3, ['LidarPostProcess: input 3 "pose" must be a 3-element ' ...
                 'vector [x y yaw], but it has %d element(s). Wire the Pose Vector (Mux of ' ...
@@ -91,9 +97,15 @@ classdef LidarPostProcess < matlab.System
 
             x = pt(:, :, 1);  y = pt(:, :, 2);  z = pt(:, :, 3);
 
+            %% returns from the car's own body (judged in the snapshot, before any motion distortion)
+            egoMask = false(size(x));
+            if numel(obj.EgoBox) == 4
+                egoMask = x > obj.EgoBox(1) & x < obj.EgoBox(2) & y > obj.EgoBox(3) & y < obj.EgoBox(4);
+            end
+
             %% reference (instantaneous) cloud for the scorer: min/max range only
             r0   = sqrt(x.^2 + y.^2 + z.^2);
-            bad0 = ~isfinite(r0) | r0 < obj.MinRange | r0 > obj.MaxRange;
+            bad0 = ~isfinite(r0) | r0 < obj.MinRange | r0 > obj.MaxRange | egoMask;
             xr = x; yr = y; zr = z;
             xr(bad0) = NaN; yr(bad0) = NaN; zr(bad0) = NaN;
             ptRef = cat(3, xr, yr, zr);
@@ -128,12 +140,13 @@ classdef LidarPostProcess < matlab.System
                 x = x .* k;  y = y .* k;  z = z .* k;
                 r = r .* k;
             end
-            bad = ~isfinite(r) | r < obj.MinRange | r > obj.MaxRange | isnan(pt(:, :, 1));
+            bad = ~isfinite(r) | r < obj.MinRange | r > obj.MaxRange | isnan(pt(:, :, 1)) | egoMask;
             x(bad) = NaN;  y(bad) = NaN;  z(bad) = NaN;
             ptOut = cat(3, x, y, z);
 
             reflOut = refl;
             reflOut(bad) = 0;
+            perfTimer('stop', 'post');
         end
 
         %% sample time: one scan per Ts regardless of the faster pose input

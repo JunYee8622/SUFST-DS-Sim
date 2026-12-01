@@ -49,6 +49,8 @@ classdef PerceptionScore < matlab.System
         MaxTruth     = 100         % size of the truth output
         MaxCones     = 150         % size of the cones input
         PoseLag      = 1           % scans: Unreal delivers each scan this many scan periods after its pose (keep equal to LidarPostProcess)
+        Ts           = 0.1         % [s] scan period. Without this the block inherits the faster pose rate (0.05 s),
+                                   % scores every scan twice and counts the pose lag in half-scans
     end
 
     properties (Access = private)
@@ -65,6 +67,7 @@ classdef PerceptionScore < matlab.System
 
     methods (Access = protected)
         function setupImpl(obj)
+            perfTimer('reset');                           % new run: clear the run-time report
             obj.TruthXY  = double(evalin('base', 'cones'));
             ct           = string(evalin('base', 'coneType'));
             obj.TruthCls = double(ct == "yellow") + 2 * double(startsWith(ct, "orange"));
@@ -87,6 +90,7 @@ classdef PerceptionScore < matlab.System
         end
 
         function [stats, truth, fp] = stepImpl(obj, ptCloud, cones, pose)
+            perfTimer('start', 'score');                  % run-time report, see perfTimer.m
             % the scan in hand was taken at the OLDEST pose in the history
             pose = double(pose(:));
             if ~obj.HasHist
@@ -187,9 +191,11 @@ classdef PerceptionScore < matlab.System
             fp = nan(obj.MaxCones, 2);
             f = det(fpIdx, 1:2);
             fp(1:min(size(f, 1), obj.MaxCones), :) = f(1:min(size(f, 1), obj.MaxCones), :);
+            perfTimer('stop', 'score');
         end
 
         function releaseImpl(obj)
+            perfTimer('report');                          % where the time went in this run
             t = obj.T;
             if isempty(t) || t.scans == 0, return; end
             prec = t.tp / max(t.tp + t.fp, 1);
@@ -231,6 +237,10 @@ classdef PerceptionScore < matlab.System
         end
 
         %% ------------------------------------------------- ports and sizes
+        function sts = getSampleTimeImpl(obj)
+            sts = createSampleTime(obj, 'Type', 'Discrete', 'SampleTime', obj.Ts);
+        end
+
         function num = getNumInputsImpl(~),  num = 3; end
         function num = getNumOutputsImpl(~), num = 3; end
         function [n1, n2, n3] = getInputNamesImpl(~)

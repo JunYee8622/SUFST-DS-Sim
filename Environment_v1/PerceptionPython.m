@@ -29,11 +29,24 @@ classdef PerceptionPython < matlab.System
     properties (Access = private)
         Fcn       % python function handle
         NArgs     % how many arguments the python function takes (1..5)
+        DumpLeft = 0   % scans still to save (from the SUFST_DUMP_SCANS environment variable)
+        Seen = 0       % scans seen so far
     end
 
     methods (Access = protected)
         %% ---------------------------------------------------------- setup
         function setupImpl(obj)
+            % Optional: save real scans for offline testing. In the Command Window, before
+            % running:  setenv('SUFST_DUMP_SCANS', '6')  -> every 5th scan is saved to
+            % results/scan_dump/scan_NNN.mat (6 files). Unset it (setenv(..., '0')) to stop.
+            n = str2double(getenv('SUFST_DUMP_SCANS'));
+            if isnan(n), n = 0; end
+            trigger = fullfile(fileparts(mfilename('fullpath')), 'results', 'DUMP_SCANS');
+            if n == 0 && isfile(trigger)          % or: an empty file results/DUMP_SCANS = save 6 scans, once
+                n = 6;
+                delete(trigger);
+            end
+            obj.DumpLeft = n;  obj.Seen = 0;
             file = PerceptionPython.resolveFile(obj.PythonFile);
             [folder, modName] = fileparts(file);
 
@@ -107,9 +120,21 @@ classdef PerceptionPython < matlab.System
 
         %% ----------------------------------------------------------- step
         function [nCones, nLeft, nRight, nOther, cones] = stepImpl(obj, ptCloud, refl, pointTime, ego)
+            perfTimer('start', 'python');                    % run-time report, see perfTimer.m
             [nRows, nCols, ~] = size(ptCloud);
             xyz = reshape(ptCloud, nRows * nCols, 3);
             ok  = all(isfinite(xyz), 2) & any(xyz ~= 0, 2);   % drop "no return"
+
+            obj.Seen = obj.Seen + 1;
+            if obj.DumpLeft > 0 && mod(obj.Seen, 5) == 0     % save this scan (see setupImpl)
+                obj.DumpLeft = obj.DumpLeft - 1;
+                dumpDir = fullfile(fileparts(mfilename('fullpath')), 'results', 'scan_dump');
+                if ~exist(dumpDir, 'dir'), mkdir(dumpDir); end
+                reflAll = reshape(refl, [], 1);   timeAll = reshape(pointTime, [], 1);
+                dumpXYZ = xyz(ok, :);  dumpRefl = reflAll(ok);  dumpT = timeAll(ok);  dumpEgo = double(ego(:)); %#ok<NASGU>
+                save(fullfile(dumpDir, sprintf('scan_%03d.mat', obj.Seen)), ...
+                    'dumpXYZ', 'dumpRefl', 'dumpT', 'dumpEgo', '-v7');
+            end
 
             pts = single(xyz(ok, :)');                       % 3 x n  (= n x 3 row-major)
             args = {PerceptionPython.toNumpy(pts, 'float32', [nnz(ok) 3])};
@@ -130,7 +155,9 @@ classdef PerceptionPython < matlab.System
                 args{5} = PerceptionPython.toNumpy(double(ego(:)), 'float64', 3);
             end
 
+            perfTimer('start', 'detect');
             res = obj.Fcn(args{:});
+            perfTimer('stop', 'detect');
 
             if isa(res, 'py.NoneType')                        % detect() returned None
                 det = zeros(0, 4);
@@ -159,6 +186,7 @@ classdef PerceptionPython < matlab.System
             cones = nan(obj.MaxCones, 4);
             m = min(n, obj.MaxCones);
             cones(1:m, :) = det(1:m, :);
+            perfTimer('stop', 'python');
         end
 
         function releaseImpl(obj)

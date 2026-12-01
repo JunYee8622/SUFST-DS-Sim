@@ -32,6 +32,9 @@ classdef CameraViewer3D < matlab.System
         GroundTol    = 0.04           % points higher than this above the ground are objects [m]
         ThinGround   = 4              % draw every n-th ground point (speed)
         ClaimRadius  = 0.35           % return within this of a detection belongs to it [m]
+        DrawEvery    = 3              % redraw the figure only every n-th scan (1 = every scan). Drawing is slow;
+                                      % the score is not affected, only how often this window updates
+        Ts           = 0.1            % [s] scan period (one update per LiDAR scan, not per 0.05 s step)
     end
 
     properties (Access = private)
@@ -120,6 +123,10 @@ classdef CameraViewer3D < matlab.System
                 return;
             end
             obj.Count = obj.Count + 1;
+            if obj.DrawEvery > 1 && mod(obj.Count - 1, obj.DrawEvery) ~= 0
+                return;                                   % skip this scan's drawing
+            end
+            perfTimer('start', 'camview');
 
             xyz = reshape(ptCloud, [], 3);
             xyz = xyz(all(isfinite(xyz), 2) & any(xyz ~= 0, 2), :);
@@ -192,10 +199,15 @@ classdef CameraViewer3D < matlab.System
                 sprintf('FOUND    %3d of %d   recall %s', tp, vis, rec), ...
                 sprintf('MISSED   %3d   FALSE DETECTIONS %d', fn, nfp)});
             drawnow limitrate;
+            perfTimer('stop', 'camview');
         end
 
         function releaseImpl(~)
             % leave the figure open so the last scan can be inspected
+        end
+
+        function sts = getSampleTimeImpl(obj)
+            sts = createSampleTime(obj, 'Type', 'Discrete', 'SampleTime', obj.Ts);
         end
 
         function num = getNumInputsImpl(~),  num = 5; end
