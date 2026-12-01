@@ -1,29 +1,36 @@
 classdef PointCloudViewer < matlab.System
-    % POINTCLOUDVIEWER  Live 3-D view of the LiDAR point cloud during simulation.
+    % POINTCLOUDVIEWER  LiDAR view: what the sensor sees, seen from above.
     %
     % Inputs
-    %   ptCloud  [M x N x 3]  point cloud from the Simulation 3D Lidar block
+    %   ptCloud  [M x N x 3]  point cloud from the LiDAR Post-Processing block
     %                         (sensor frame: x forward, y left, z up)
     %   cones    [K x 4]      detections from the Perception block, rows
     %                         [x y z class]; NaN rows are ignored
     %
-    % The figure shows ground returns in grey, returns standing above the
-    % ground (cones and other objects) in red, and each detected cone as a
-    % ring: blue = left, yellow = right, orange = other. The sensor is at
-    % the origin. Drag with the mouse to rotate.
+    % The default view is TOP-DOWN with the car at the origin looking up the screen
+    % (forward = up, left = left), so the cone layout is easy to read. Grey dots are
+    % ground returns, red dots are returns standing above the ground (cones and other
+    % objects), and each detected cone is a ring: blue = left, yellow = right,
+    % orange = other. Grid lines every 5 m, rings at 10 / 20 / 30 m.
     %
-    % Plain MATLAB graphics only - no toolbox needed.
+    % This window shows the LiDAR data and the detections only. The score, the true
+    % cones and the missed / false detections are in the Camera View 3D window.
+    %
+    % Set TopDown = false for the old oblique 3-D view. Drag with the mouse to rotate
+    % either view. Plain MATLAB graphics only - no toolbox needed.
 
     properties (Nontunable)
-        XLim        = [-5 40]    % view limits in the sensor frame [m]
-        YLim        = [-20 20]
+        XLim        = [-5 40]    % view limits in the sensor frame [m] (x = forward)
+        YLim        = [-20 20]   %                                       (y = left)
         ZLim        = [-1.5 1.5]
         GroundTol   = 0.04       % points higher than this above the ground are "objects" [m]
         ThinGround  = 4          % draw every n-th ground point (speed)
+        TopDown     = true       % true = bird's-eye view, false = oblique 3-D view
     end
 
     properties (Access = private)
         Fig
+        Ax
         hGround
         hObj
         hLeft
@@ -35,25 +42,40 @@ classdef PointCloudViewer < matlab.System
 
     methods (Access = protected)
         function setupImpl(obj)
-            obj.Fig = figure('Name', 'LiDAR point cloud (sensor frame)', ...
-                'NumberTitle', 'off');
+            obj.Fig = figure('Name', 'LiDAR view - what the sensor sees (top-down)', ...
+                'NumberTitle', 'off', 'Position', [100 80 820 820]);
             try theme(obj.Fig, 'light'); catch, set(obj.Fig, 'Color', 'w'); end
-            ax = axes('Parent', obj.Fig);
-            hold(ax, 'on'); grid(ax, 'on');
-            obj.hGround = plot3(ax, nan, nan, nan, '.', 'Color', [0.65 0.65 0.65], 'MarkerSize', 3);
-            obj.hObj    = plot3(ax, nan, nan, nan, '.', 'Color', [0.85 0 0],       'MarkerSize', 8);
-            obj.hLeft   = plot3(ax, nan, nan, nan, 'o', 'MarkerSize', 12, 'LineWidth', 2, 'Color', [0 0.45 0.9]);
-            obj.hRight  = plot3(ax, nan, nan, nan, 'o', 'MarkerSize', 12, 'LineWidth', 2, 'Color', [0.9 0.7 0]);
-            obj.hOther  = plot3(ax, nan, nan, nan, 'o', 'MarkerSize', 12, 'LineWidth', 2, 'Color', [1 0.45 0]);
-            plot3(ax, 0, 0, 0, 'kp', 'MarkerSize', 14, 'MarkerFaceColor', 'g');   % the sensor
-            xlim(ax, obj.XLim); ylim(ax, obj.YLim); zlim(ax, obj.ZLim);
-            daspect(ax, [1 1 1]);
-            xlabel(ax, 'x forward [m]'); ylabel(ax, 'y left [m]'); zlabel(ax, 'z up [m]');
-            view(ax, -75, 28);
+            ax = axes('Parent', obj.Fig, 'Position', [0.08 0.07 0.90 0.86]);
+            obj.Ax = ax;
+            hold(ax, 'on'); box(ax, 'on');
+            ax.XGrid = 'on';  ax.YGrid = 'on';  ax.ZGrid = 'off';
+            ax.GridAlpha = 0.25;
+            ax.XMinorGrid = 'off';  ax.YMinorGrid = 'off';
+            ax.XTick = -20:5:60;  ax.YTick = -30:5:30;
+
+            % distance rings 10 / 20 / 30 m around the sensor
+            a = linspace(-pi, pi, 120);
+            for r = [10 20 30]
+                plot3(ax, r * cos(a), r * sin(a), zeros(size(a)), '-', 'Color', [0.80 0.82 0.86], 'LineWidth', 1, ...
+                    'HandleVisibility', 'off');
+                text(ax, r, 0, 0, sprintf(' %d m', r), 'Color', [0.45 0.48 0.55], 'FontSize', 9, ...
+                    'HandleVisibility', 'off');
+            end
+
+            obj.hGround = plot3(ax, nan, nan, nan, '.', 'Color', [0.72 0.72 0.72], 'MarkerSize', 4);
+            obj.hObj    = plot3(ax, nan, nan, nan, '.', 'Color', [0.85 0 0],       'MarkerSize', 14);
+            obj.hLeft   = plot3(ax, nan, nan, nan, 'o', 'MarkerSize', 18, 'LineWidth', 2.5, 'Color', [0 0.45 0.9]);
+            obj.hRight  = plot3(ax, nan, nan, nan, 'o', 'MarkerSize', 18, 'LineWidth', 2.5, 'Color', [0.9 0.7 0]);
+            obj.hOther  = plot3(ax, nan, nan, nan, 'o', 'MarkerSize', 18, 'LineWidth', 2.5, 'Color', [1 0.45 0]);
+            plot3(ax, 0, 0, 0, 'kp', 'MarkerSize', 16, 'MarkerFaceColor', 'g', 'HandleVisibility', 'off');   % the sensor
+
+            obj.applyView();
+            xlabel(ax, 'x forward [m]'); ylabel(ax, 'y left [m]');
             obj.hTitle = title(ax, 'waiting for first scan', 'Interpreter', 'none');
-            legend(ax, [obj.hGround obj.hObj obj.hLeft obj.hRight obj.hOther], ...
-                {'ground', 'objects (cones)', 'detected: left', 'detected: right', 'detected: other'}, ...
-                'Location', 'northeastoutside');
+            lg = legend(ax, [obj.hGround obj.hObj obj.hLeft obj.hRight obj.hOther], ...
+                {'ground', 'objects above ground', 'detected: left', 'detected: right', 'detected: other'}, ...
+                'Location', 'northeast', 'FontSize', 9);
+            lg.AutoUpdate = 'off';
             obj.Count = 0;
         end
 
@@ -62,6 +84,9 @@ classdef PointCloudViewer < matlab.System
                 return;
             end
             obj.Count = obj.Count + 1;
+            if mod(obj.Count, 10) == 1
+                obj.applyLimits();     % MATLAB can rescale the axes; put the zoom back
+            end
 
             xyz = reshape(ptCloud, [], 3);
             xyz = xyz(all(isfinite(xyz), 2) & any(xyz ~= 0, 2), :);
@@ -84,7 +109,7 @@ classdef PointCloudViewer < matlab.System
             PointCloudViewer.setPts(obj.hOther, c(c(:,4) ~= 0 & c(:,4) ~= 1, :));
 
             set(obj.hTitle, 'String', sprintf( ...
-                'scan %d   |   %d points, %d above ground   |   %d cones detected', ...
+                'LiDAR view   |   scan %d   |   %d points, %d above ground   |   %d cones detected', ...
                 obj.Count, size(xyz, 1), nObj, size(c, 1)));
             drawnow limitrate;
         end
@@ -100,6 +125,28 @@ classdef PointCloudViewer < matlab.System
         end
         function flag = supportsMultipleInstanceImpl(~)
             flag = false;
+        end
+    end
+
+    methods (Access = private)
+        function applyLimits(obj)
+            ax = obj.Ax;
+            if isempty(ax) || ~isvalid(ax), return; end
+            ax.PlotBoxAspectRatioMode = 'auto';
+            ax.DataAspectRatio = [1 1 1];
+            ax.XLim = obj.XLim;  ax.YLim = obj.YLim;  ax.ZLim = obj.ZLim;
+        end
+
+        function applyView(obj)
+            ax = obj.Ax;
+            obj.applyLimits();
+            if obj.TopDown
+                view(ax, 2);                     % looking straight down ...
+                ax.CameraUpVector = [1 0 0];     % ... with forward (x) up the screen, so left (y) is on the left
+                ax.YDir = 'normal';
+            else
+                view(ax, -75, 28);
+            end
         end
     end
 
@@ -127,7 +174,7 @@ classdef PointCloudViewer < matlab.System
         function header = getHeaderImpl
             header = matlab.system.display.Header('PointCloudViewer', ...
                 'Title', 'Point Cloud Viewer', ...
-                'Text', 'Live 3-D view of the LiDAR point cloud and the detected cones.');
+                'Text', 'LiDAR view: the point cloud and the detected cones, seen from above.');
         end
     end
 end

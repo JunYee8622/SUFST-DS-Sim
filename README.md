@@ -31,7 +31,7 @@ flowchart LR
     subgraph TEST["Perception and scoring"]
         PERC["Perception (Python) block<br/>calls detect() in the team's .py file"]
         SCORE["Perception Score block<br/>match vs truth"]
-        VIEW["Camera View 3D<br/>Point Cloud Viewer"]
+        VIEW["Detection view (Camera View 3D)<br/>LiDAR view (Point Cloud Viewer)"]
         REP["Report<br/>TP, FP, FN, precision, recall"]
     end
     LIDAR --> POST
@@ -64,7 +64,7 @@ Main project: `Environment_v1/` (open `Driverless_Simulink.prj`; `sim_params.m` 
 | Python perception block | `PerceptionPython.m` (System block) | Written and wired; needs MATLAB's Python (3.9–3.12 with numpy) |
 | Baseline detector (ground removal + clustering, numpy only) | `perception/perception.py` | Working example for perception to replace |
 | Live scoring (the only MATLAB scorer) | `PerceptionScore.m` (System block, in the model) | Wired; scores each scan against the pose it was taken at (pose lag); saves every run's report to `results/` |
-| Live viewers | `CameraViewer3D.m`, `PointCloudViewer.m` | Wired |
+| Live viewers: LiDAR view (top-down) and Detection view (score) | `PointCloudViewer.m`, `CameraViewer3D.m` | Wired; the top-down LiDAR view has not been run in MATLAB yet |
 | Offline grader (no MATLAB) | `perception/evaluate.py` | Working; simplified sensor model (see limits below) |
 | Standalone ray-cast LiDAR and viewers (no Unreal) | `lidar_raycast.m`, `view_lidar_scan.m`, `live_scan_view.m` | Used for quick checks |
 | Rule check: fails if the MATLAB scorer, the model and `evaluate.py` use different scoring rules or pose lag | `perception/test_scoring_rules.py` | Runs without MATLAB: `python test_scoring_rules.py` |
@@ -157,9 +157,15 @@ Both scorers (live and offline) use the same rules:
 - Detections are matched to those cones one-to-one with a 0.5 m gate (Hungarian assignment). Matched = TP, unmatched detection = FP, unmatched cone = FN.
 - Precision, recall, position error, and recall by distance band are reported.
 - Left/right accuracy is reported but not graded: LiDAR alone cannot see colour, and simulated intensity is not realistic.
-- False positives that sit on a distractor are counted separately.
+- A detection that sits on a real cone the scorer did not count as visible (hit by fewer than 3 points) is neither TP nor FP. The detector found a real cone and it is not fair to score it; these are reported separately as "detections on unseen cones". A second detection on a cone that was already found is still a FP.
+- False positives that sit on a distractor are counted separately (they are also in the FP total).
 
-Settings live in two places only: the parameters of the Perception Score block (`PerceptionScore.m`) and the constants at the top of `evaluate.py`. `perception/test_scoring_rules.py` fails if they differ. The live scorer also uses the same pose lag as `LidarPostProcess` (`lidarCfg.poseLagScans`), so the truth lines up with the cloud at speed.
+Settings live in two places only: the parameters of the Perception Score block (`PerceptionScore.m`) and the constants at the top of `evaluate.py`. `perception/test_scoring_rules.py` fails if they differ, and tests the false-positive rule in `evaluate.py` (the MATLAB copy of that rule is not run by the test and must be kept equal by hand). The live scorer also uses the same pose lag as `LidarPostProcess` (`lidarCfg.poseLagScans`), so the truth lines up with the cloud at speed.
+
+**Live windows.** Besides the Unreal scene there are two figures, one for each side of the test:
+
+- **LiDAR view** (`PointCloudViewer.m`, block "Point Cloud Viewer"): what the sensor sees, from above. Grey = ground, red = returns above the ground, rings = detected cones (blue left, yellow right, orange other), grid every 5 m and rings at 10, 20, 30 m. No score and no truth. Set the block's `TopDown` off for the old oblique view, and `XLim` / `YLim` to zoom.
+- **Detection view** (`CameraViewer3D.m`, block "Camera View 3D"): what was found, scored against the true cones. This is a virtual chase camera on the LiDAR cloud; there is no real camera in the sim.
 
 **Live scoring.** The `Perception Score` block compares detections with the true cones every scan and, when the run stops, prints a report and stores it as `perceptionScoreReport` in the workspace. The `Camera View 3D` block shows a chase-camera view of the cloud with detected cones drawn as 3D cones and a live panel (detected, on track, found, missed, false detections). Rings: green = true cone found, red with a pin = visible but missed, magenta pin = detection with no cone. Camera defaults are read from the Scene Configuration block; `CameraPos` and `CameraPitch` on the block change them. The LiDAR's x offset from the pose point is found from the first scan; if almost no cone lines up at any offset it warns, which usually means mirrored Y or the wrong yaw units.
 

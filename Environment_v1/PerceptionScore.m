@@ -73,7 +73,7 @@ classdef PerceptionScore < matlab.System
             obj.DistXY   = allXY(~ismember(allType, ["blue" "yellow" "orange_small" "orange_big"]), :);
             try obj.Track = char(evalin('base', 'P.trackName')); catch, obj.Track = '?'; end
             obj.T = struct('scans', 0, 'visible', 0, 'tp', 0, 'fp', 0, 'fn', 0, ...
-                'distFP', 0, 'colourOK', 0, 'errSum', 0, 'bias', [0 0], ...
+                'distFP', 0, 'ignored', 0, 'colourOK', 0, 'errSum', 0, 'bias', [0 0], ...
                 'bandTP', [0 0 0], 'bandN', [0 0 0]);
             obj.Off = obj.SensorOffset;
             obj.Calibrated = ~obj.AutoCalibrate;
@@ -130,14 +130,30 @@ classdef PerceptionScore < matlab.System
             % one-to-one matching
             pairs = PerceptionScore.match(det(:, 1:2), [tx(visIdx) ty(visIdx)], obj.MatchGate);
             nTP = size(pairs, 1);
-            nFP = size(det, 1) - nTP;
             nFN = numel(visIdx) - nTP;
+
+            % Unmatched detections. One that sits on a real cone the scorer did not count
+            % as visible (too few LiDAR points) is ignored: the detector found a real cone,
+            % it is just not fair to score it. Every other one is a false positive.
+            % Keep equal to classify_detections() in perception/evaluate.py.
+            unmatched = setdiff(1:size(det, 1), pairs(:, 1));
+            unseenIdx = setdiff(1:numel(tx), visIdx);
+            onUnseen  = false(size(unmatched));
+            for k = 1:numel(unmatched)
+                u = unmatched(k);
+                onUnseen(k) = ~isempty(unseenIdx) && ...
+                    min(hypot(tx(unseenIdx) - det(u, 1), ty(unseenIdx) - det(u, 2))) <= obj.MatchGate;
+            end
+            nIgnored = nnz(onUnseen);
+            fpIdx    = unmatched(~onUnseen);
+            nFP      = numel(fpIdx);
 
             % running totals
             t = obj.T;
             t.scans = t.scans + 1;
             t.visible = t.visible + numel(visIdx);
             t.tp = t.tp + nTP;  t.fp = t.fp + nFP;  t.fn = t.fn + nFN;
+            t.ignored = t.ignored + nIgnored;
             for p = 1:nTP
                 dv = det(pairs(p, 1), 1:2) - [tx(visIdx(pairs(p, 2))) ty(visIdx(pairs(p, 2)))];
                 t.errSum = t.errSum + hypot(dv(1), dv(2));
@@ -150,10 +166,9 @@ classdef PerceptionScore < matlab.System
                 t.bandN(b)  = t.bandN(b)  + nnz(inBand);
                 t.bandTP(b) = t.bandTP(b) + nnz(inBand(pairs(:, 2)));
             end
-            unmatched = setdiff(1:size(det, 1), pairs(:, 1));
-            if ~isempty(unmatched) && ~isempty(obj.DistXY)
+            if ~isempty(fpIdx) && ~isempty(obj.DistXY)
                 [dxs, dys] = obj.toSensor(obj.DistXY, sx, sy, c, s);
-                for u = unmatched
+                for u = fpIdx
                     t.distFP = t.distFP + (min(hypot(dxs - det(u, 1), dys - det(u, 2))) < 0.4);
                 end
             end
@@ -170,7 +185,7 @@ classdef PerceptionScore < matlab.System
             truth(1:m, :) = [tx(inR(1:m)) ty(inR(1:m)) obj.TruthCls(inR(1:m)) state(1:m)];
 
             fp = nan(obj.MaxCones, 2);
-            f = det(unmatched, 1:2);
+            f = det(fpIdx, 1:2);
             fp(1:min(size(f, 1), obj.MaxCones), :) = f(1:min(size(f, 1), obj.MaxCones), :);
         end
 
@@ -185,7 +200,8 @@ classdef PerceptionScore < matlab.System
                 'lidarOffsetX_m', obj.Off(1), ...
                 'meanPosErr_m', t.errSum / max(t.tp, 1), 'biasXY_m', t.bias / max(t.tp, 1), ...
                 'colourAccuracy', t.colourOK / max(t.tp, 1), ...
-                'recallByDistance', t.bandTP ./ max(t.bandN, 1), 'falsePosOnDistractors', t.distFP);
+                'recallByDistance', t.bandTP ./ max(t.bandN, 1), 'falsePosOnDistractors', t.distFP, ...
+                'detectionsOnUnseenCones', t.ignored);
             try rep.speed_mps = evalin('base', 'testDrive.speed'); catch, rep.speed_mps = NaN; end
             rep.created = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
             assignin('base', 'perceptionScoreReport', rep);
@@ -207,6 +223,7 @@ classdef PerceptionScore < matlab.System
             fprintf('  colour accuracy %.1f %%\n', 100 * rep.colourAccuracy);
             fprintf('  recall by distance  0-10 m %.0f %%   10-20 m %.0f %%   20-30 m %.0f %%\n', 100 * rep.recallByDistance);
             fprintf('  false positives on distractors: %d of %d\n', rep.falsePosOnDistractors, rep.FP);
+            fprintf('  detections on real cones the LiDAR hit too few times (not counted either way): %d\n', rep.detectionsOnUnseenCones);
             if abs(rep.biasXY_m(1)) > 0.3 || abs(rep.biasXY_m(2)) > 0.3
                 fprintf('  NOTE: a bias this large usually means the LiDAR offset is wrong, not the detector.\n');
             end

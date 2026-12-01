@@ -22,6 +22,9 @@ How a scan is scored
         matched detection  = TP      unmatched detection = FP
         unmatched cone     = FN
     Detections further than SCORE_RANGE are ignored (neither TP nor FP).
+    An unmatched detection that sits on a real cone the scorer did not count as
+    visible (hit by too few points) is also ignored: the detector found a real
+    cone, it is just not fair to score it. It is reported separately.
   * precision = TP/(TP+FP)   recall = TP/(TP+FN)   position error = distance
     between a matched detection and its true cone.
   * FPs that sit on a distractor (spare cone stack, timekeeping equipment) are
@@ -54,6 +57,7 @@ MIN_HITS = 3               # LiDAR points a cone needs to count as visible
 HIT_RADIUS = 0.25          # point-to-cone distance that counts as a hit [m]
 GROUND_TOL = 0.04          # points above ground + this are "objects" [m]
 MATCH_GATE = 0.5           # detection and cone further apart than this never match [m]
+DISTRACTOR_RADIUS = 0.4    # an unmatched detection this close to a distractor is "on" it [m]
 BANDS = [(0, 10), (10, 20), (20, 30)]
 
 # ----- sensor model (mirrors sim_params.m) -----------------------------------
@@ -200,6 +204,41 @@ def assign(det_xy, truth_xy):
         return pairs
 
 
+def classify_detections(det_xy, vis_xy, unseen_xy, dist_xy):
+    """Sort one scan's detections (all in the sensor frame, all inside SCORE_RANGE).
+
+    det_xy     (D,2) detections
+    vis_xy     (V,2) true cones that count: in range and hit by >= MIN_HITS points
+    unseen_xy  (U,2) the other true cones (too few points, or out of range)
+    dist_xy    (K,2) distractors (spare cone stacks, timekeeping equipment)
+
+    Returns (pairs, ignored, fp, distractor_fp):
+      pairs          [(det index, visible-cone index)]   true positives
+      ignored        det indices on a real cone the scorer did not count as visible:
+                     neither TP nor FP (the detector found a real cone; it is only
+                     unfair to count it because the LiDAR hit it too few times)
+      fp             det indices that are false positives
+      distractor_fp  how many of the fp sit on a distractor
+    Keep equal to PerceptionScore.m.
+    """
+    det_xy = np.asarray(det_xy, float).reshape(-1, 2)
+    pairs = assign(det_xy, np.asarray(vis_xy, float).reshape(-1, 2))
+    matched = {i for i, _ in pairs}
+    unseen_xy = np.asarray(unseen_xy, float).reshape(-1, 2)
+    dist_xy = np.asarray(dist_xy, float).reshape(-1, 2)
+    ignored, fp, distractor_fp = [], [], 0
+    for i in range(len(det_xy)):
+        if i in matched:
+            continue
+        if len(unseen_xy) and np.min(np.hypot(*(unseen_xy - det_xy[i]).T)) <= MATCH_GATE:
+            ignored.append(i)
+            continue
+        fp.append(i)
+        if len(dist_xy) and np.min(np.hypot(*(dist_xy - det_xy[i]).T)) < DISTRACTOR_RADIUS:
+            distractor_fp += 1
+    return pairs, ignored, fp, distractor_fp
+
+
 def load_detector(path):
     spec = importlib.util.spec_from_file_location(Path(path).stem, path)
     mod = importlib.util.module_from_spec(spec)
@@ -227,13 +266,13 @@ def run_detector(fn, nargs, pts, inten, ring):
 
 class Tally:
     def __init__(self):
-        self.scans = self.visible = self.tp = self.fp = self.fn = self.distractor_fp = 0
+        self.scans = self.visible = self.tp = self.fp = self.fn = self.distractor_fp = self.ignored = 0
         self.err, self.colour_ok, self.times = [], 0, []
         self.band_tp = np.zeros(len(BANDS), int)
         self.band_n = np.zeros(len(BANDS), int)
 
     def add(self, other):
-        for k in ("scans", "visible", "tp", "fp", "fn", "distractor_fp", "colour_ok"):
+        for k in ("scans", "visible", "tp", "fp", "fn", "distractor_fp", "ignored", "colour_ok"):
             setattr(self, k, getattr(self, k) + getattr(other, k))
         self.err += other.err
         self.times += other.times
@@ -267,18 +306,17 @@ def score_track(name, fn, nargs, spacing, max_scans, seed, verbose):
         det = det[np.hypot(det[:, 0], det[:, 1]) <= SCORE_RANGE]
 
         tru_idx = np.flatnonzero(vis)
-        pairs = assign(det[:, :2], xy[tru_idx])
-        matched_det = {i for i, _ in pairs}
+        pairs, ignored, fp_idx, dist_fp = classify_detections(
+            det[:, :2], xy[tru_idx], xy[is_cone & ~vis], xy[is_dist])
         matched_tru = {j for _, j in pairs}
         tally.scans += 1
         tally.visible += len(tru_idx)
         tally.tp += len(pairs)
         tally.fn += len(tru_idx) - len(pairs)
-        tally.fp += len(det) - len(pairs)
+        tally.fp += len(fp_idx)
+        tally.ignored += len(ignored)
+        tally.distractor_fp += dist_fp
         tally.times.append(dt)
-        for i in set(range(len(det))) - matched_det:          # false positives on a distractor?
-            if is_dist.any() and np.min(np.hypot(*(xy[is_dist] - det[i, :2]).T)) < 0.4:
-                tally.distractor_fp += 1
         for i, j in pairs:
             tally.err.append(float(np.hypot(*(det[i, :2] - xy[tru_idx[j], :2]))))
             tally.colour_ok += int(round(det[i, 3]) == cls[tru_idx[j]])
@@ -288,8 +326,8 @@ def score_track(name, fn, nargs, spacing, max_scans, seed, verbose):
             tally.band_tp[b] += sum(j in matched_tru for j in in_band)
         if verbose:
             print(f"  {name} scan {tally.scans:3d}: {len(pts):6d} pts  visible {len(tru_idx):2d}  "
-                  f"detected {len(det):2d}  TP {len(pairs):2d}  FP {len(det) - len(pairs):2d}  "
-                  f"FN {len(tru_idx) - len(pairs):2d}  {dt * 1000:6.1f} ms")
+                  f"detected {len(det):2d}  TP {len(pairs):2d}  FP {len(fp_idx):2d}  "
+                  f"FN {len(tru_idx) - len(pairs):2d}  unseen {len(ignored):2d}  {dt * 1000:6.1f} ms")
     return tally
 
 
@@ -329,6 +367,7 @@ def main():
         f"{lo}-{hi} m {pct(total.band_tp[b] / total.band_n[b] if total.band_n[b] else float('nan'))}"
         for b, (lo, hi) in enumerate(BANDS)))
     print(f"false positives on distractors (spare cones / timekeeping): {total.distractor_fp} of {total.fp}")
+    print(f"detections on real cones the LiDAR hit too few times (not counted either way): {total.ignored}")
     if total.err:
         e = np.array(total.err)
         print(f"position error:  mean {e.mean():.3f} m   median {np.median(e):.3f} m   max {e.max():.3f} m")

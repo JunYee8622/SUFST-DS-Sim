@@ -96,6 +96,35 @@ def test_pose_lag_is_consistent():
                 assert float(p["PoseLag"]) == cfg, f"{model.name}: {system} PoseLag={p['PoseLag']} != {cfg}"
 
 
+def test_distractor_radius_matches():
+    text = (ROOT / "PerceptionScore.m").read_text()
+    m = re.search(r"hypot\(dxs - det\(u, 1\), dys - det\(u, 2\)\)\)\s*<\s*([\d.]+)", text)
+    assert m, "distractor radius not found in PerceptionScore.m"
+    assert float(m.group(1)) == evaluate.DISTRACTOR_RADIUS
+
+
+def test_detection_on_unseen_cone_is_not_a_false_positive():
+    """Same cases PerceptionScore.m handles: the rule lives in classify_detections()."""
+    vis = [(5.0, 2.0)]
+    unseen = [(10.0, 2.0)]            # a real cone the LiDAR hit too few times
+    dist = [(20.0, -6.0)]             # spare cone stack
+    det = [(5.1, 2.0),                # 0: on the visible cone            -> TP
+           (5.2, 2.1),                # 1: second detection, same cone    -> FP (duplicate)
+           (10.1, 2.0),               # 2: on the unseen cone             -> ignored
+           (15.0, 8.0),               # 3: empty ground                   -> FP
+           (20.0, -6.1)]              # 4: on a distractor                -> FP, counted as distractor
+    pairs, ignored, fp, dist_fp = evaluate.classify_detections(det, vis, unseen, dist)
+    assert [i for i, _ in pairs] == [0]
+    assert ignored == [2]
+    assert fp == [1, 3, 4]
+    assert dist_fp == 1
+
+
+def test_no_detections_and_no_cones():
+    pairs, ignored, fp, dist_fp = evaluate.classify_detections([], [], [], [])
+    assert (pairs, ignored, fp, dist_fp) == ([], [], [], 0)
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
