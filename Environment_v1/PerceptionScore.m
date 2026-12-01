@@ -80,6 +80,8 @@ classdef PerceptionScore < matlab.System
                 'bandTP', [0 0 0], 'bandN', [0 0 0]);
             obj.Off = obj.SensorOffset;
             obj.Calibrated = ~obj.AutoCalibrate;
+            runLog('reset');                              % new run: start a new replay recording
+            runLog('header', struct('cones', obj.TruthXY, 'cls', obj.TruthCls, 'dist', obj.DistXY, 'track', obj.Track));
             obj.Hist = zeros(3, max(obj.PoseLag, 0) + 1);
             obj.HasHist = false;
         end
@@ -191,6 +193,10 @@ classdef PerceptionScore < matlab.System
             fp = nan(obj.MaxCones, 2);
             f = det(fpIdx, 1:2);
             fp(1:min(size(f, 1), obj.MaxCones), :) = f(1:min(size(f, 1), obj.MaxCones), :);
+            try
+                obj.logScan(xyz, cones, truth, fp, stats, sx, sy, pose(3));   % for replay_run.m
+            catch
+            end
             perfTimer('stop', 'score');
         end
 
@@ -233,7 +239,16 @@ classdef PerceptionScore < matlab.System
             if abs(rep.biasXY_m(1)) > 0.3 || abs(rep.biasXY_m(2)) > 0.3
                 fprintf('  NOTE: a bias this large usually means the LiDAR offset is wrong, not the detector.\n');
             end
-            fprintf('  (stored in the workspace variable perceptionScoreReport)\n\n');
+            fprintf('  (stored in the workspace variable perceptionScoreReport)\n');
+            try   % the whole run, for a smooth replay or a video:  replay_run
+                replayData = runLog('get'); %#ok<NASGU>
+                rf = fullfile(fileparts(mfilename('fullpath')), 'results', ...
+                    sprintf('replay_%s_%gmps_%s.mat', rep.track, rep.speed_mps, rep.created));
+                save(rf, 'replayData', '-v7');
+                fprintf('  replay saved: %s\n  play it with:  replay_run     (video:  replay_run([], ''video'', ''run.mp4''))\n\n', rf);
+            catch err
+                fprintf(2, 'PerceptionScore: could not save the replay: %s\n\n', err.message);
+            end
         end
 
         %% ------------------------------------------------- ports and sizes
@@ -267,6 +282,20 @@ classdef PerceptionScore < matlab.System
     end
 
     methods (Access = private)
+        function logScan(obj, xyz, dets, truth, fp, stats, sx, sy, yaw)
+            % Keep this scan for replay_run.m: ground thinned 1 in 6, everything above the ground kept.
+            if isempty(xyz), return; end
+            zg = PerceptionScore.groundZ(xyz(:, 3));
+            isObj = xyz(:, 3) > zg + obj.GroundTol;
+            g = xyz(~isObj, :);  g = g(1:6:end, :);
+            s = struct('t', (obj.T.scans - 1) * obj.Ts, 'sensor', [sx sy yaw], 'zg', zg, ...
+                'pts', single([xyz(isObj, :); g]), 'isObj', [true(nnz(isObj), 1); false(size(g, 1), 1)], ...
+                'dets', dets(all(isfinite(dets(:, 1:3)), 2), :), ...
+                'truth', truth(all(isfinite(truth(:, 1:2)), 2), :), ...
+                'fp', fp(all(isfinite(fp), 2), :), 'stats', stats);
+            runLog('add', s);
+        end
+
         function calibrate(obj, pose, xyz)
             % Find the LiDAR x offset at which the most true cones line up with returns
             if size(xyz, 1) < 50, return; end
