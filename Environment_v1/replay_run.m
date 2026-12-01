@@ -1,23 +1,27 @@
 function replay_run(file, varargin)
-% REPLAY_RUN  Smooth replay (and optional video) of a finished simulation run.
+% REPLAY_RUN  Smooth view of a simulation run: replay a finished one, or follow one that is going.
 %
-% The live figures can only change when a LiDAR scan arrives: 10 per simulated second, and
-% fewer per real second because the run is slower than real time. So they look like a
-% slideshow. This replays the recorded run at a steady frame rate instead: the camera glides
-% with the car between scans, and the point cloud refreshes each time a scan arrives, as on
-% the real sensor. Everything is drawn in world coordinates, so the cones stay put.
+% The figures inside the simulation can only change when a LiDAR scan arrives (10 per simulated
+% second, and fewer per real second because the run is slower than real time), and MATLAB is busy
+% computing the next step in between, so they look like a slideshow. This player draws at a steady
+% frame rate instead: the camera glides with the car between scans, and the point cloud refreshes
+% each time a scan arrives, as on the real sensor. Everything is drawn in world coordinates, so the
+% cones stay put.
 %
-%   replay_run                                  newest results/replay_*.mat, in a window
-%   replay_run(file)
-%   replay_run(file, 'video', 'run.mp4')        write a video instead of playing live
-%   replay_run(file, 'fps', 30, 'rate', 0.5)    rate = simulated seconds per real second (0.5 = slow motion)
+%   replay_run                                  newest finished run (results/replay_*.mat), in a window
+%   replay_run(file)                            a given recording
+%   replay_run([], 'video', 'run.mp4')          write a video instead of playing live
+%   replay_run([], 'rate', 0.5)                 slow motion (simulated seconds per real second)
+%   replay_run([], 'live', true)                FOLLOW A RUN THAT IS GOING: open a second MATLAB window, type
+%                                               this, then press Run in the first. It plays about 'delay'
+%                                               seconds (default 0.6) behind the simulation.
 %
-% Other options: 'snapshots' (simulated times [s] to save as PNG), 'snapDir'.
+% Other options: 'fps' (30), 'snapshots' (simulated times [s] to save as PNG), 'snapDir'.
 % Every run saves results/replay_<track>_<speed>mps_<time>.mat when it ends.
 %
-% What you see: grey dots = ground, red dots = returns above the ground, triangles = the
-% track's cones (blue left, yellow right, orange), filled markers on a post = detected cones,
-% green ring = true cone found, red ring = visible cone missed, magenta diamond = false detection.
+% What you see: grey dots = ground, red dots = returns above the ground, triangles = the track's
+% cones (blue left, yellow right, orange), marker on a post = detected cone, green ring = true cone
+% found, red ring = visible cone missed, magenta diamond = false detection.
 
 ip = inputParser;
 addParameter(ip, 'fps', 30);
@@ -25,38 +29,46 @@ addParameter(ip, 'rate', 1);
 addParameter(ip, 'video', '');
 addParameter(ip, 'snapshots', []);
 addParameter(ip, 'snapDir', '');
+addParameter(ip, 'live', false);
+addParameter(ip, 'delay', 0.6);
 parse(ip, varargin{:});
 o = ip.Results;
+live = o.live;
 
 here = fileparts(mfilename('fullpath'));
-if nargin < 1 || isempty(file)
-    d = dir(fullfile(here, 'results', 'replay_*.mat'));
-    if isempty(d), error('replay_run:none', 'No results/replay_*.mat yet: run the simulation first.'); end
-    [~, k] = max([d.datenum]);  file = fullfile(d(k).folder, d(k).name);
-end
+liveDir = fullfile(tempdir, 'sufst_live');
 if isempty(o.snapDir), o.snapDir = fullfile(here, 'results'); end
-S = load(file);  D = S.replayData;  H = D.header;  scans = D.scans;
-n = numel(scans);
-if n < 2, error('replay_run:short', 'The run has fewer than 2 scans.'); end
-fprintf('replay_run: %s, %d scans\n', file, n);
 
-%% everything in world coordinates, ground at z = 0
-P = zeros(n, 3);  tScan = zeros(n, 1);
-W = cell(n, 1);
-for i = 1:n
-    s = scans{i};  P(i, :) = s.sensor;  tScan(i) = s.t;
-    c = cos(s.sensor(3));  sn = sin(s.sensor(3));
-    p = double(s.pts);
-    w.gnd = [toWorld(p(~s.isObj, 1:2), s.sensor, c, sn), p(~s.isObj, 3) - s.zg];
-    w.obj = [toWorld(p(s.isObj, 1:2),  s.sensor, c, sn), p(s.isObj, 3)  - s.zg];
-    w.det = toWorld(s.dets(:, 1:2), s.sensor, c, sn);  w.cls = s.dets(:, 4);
-    w.tru = toWorld(s.truth(:, 1:2), s.sensor, c, sn); w.state = s.truth(:, 4);
-    w.fp  = toWorld(s.fp(:, 1:2), s.sensor, c, sn);
-    w.stats = s.stats;
-    W{i} = w;
+P = zeros(0, 3);  tScan = zeros(0, 1);  W = {};  nL = 0;  done = true;  runId = 0;
+if live
+    fprintf('replay_run: waiting for a run to start (press Run in the simulation)...\n');
+    H = [];
+    while isempty(H)
+        try
+            if isfile(fullfile(liveDir, 'header.mat')) && ~isfile(fullfile(liveDir, 'done.mat'))
+                hh = load(fullfile(liveDir, 'header.mat'), 'H');  H = hh.H;
+            end
+        catch, H = [];
+        end
+        if isempty(H), pause(0.3); end
+    end
+    runId = H.runId;  done = false;
+    fprintf('replay_run: following the run (about %.1f s behind it)\n', o.delay);
+else
+    if nargin < 1 || isempty(file)
+        d = dir(fullfile(here, 'results', 'replay_*.mat'));
+        if isempty(d), error('replay_run:none', 'No results/replay_*.mat yet: run the simulation first.'); end
+        [~, k] = max([d.datenum]);  file = fullfile(d(k).folder, d(k).name);
+    end
+    S = load(file);  D = S.replayData;  H = D.header;
+    n = numel(D.scans);
+    if n < 2, error('replay_run:short', 'The run has fewer than 2 scans.'); end
+    fprintf('replay_run: %s, %d scans\n', file, n);
+    for i = 1:n
+        [W{i}, P(i, :), tScan(i, 1)] = worldScan(D.scans{i}); %#ok<AGROW>
+    end
+    nL = n;
 end
-yaw = unwrap(P(:, 3));
-Ts = median(diff(tScan));
 
 %% window
 fig = figure('Name', 'Replay of the run', 'NumberTitle', 'off', 'Color', [0.09 0.10 0.12], ...
@@ -91,43 +103,74 @@ h.post = plot3(ax, nan, nan, nan, '-', 'Color', [0.8 0.8 0.85], 'LineWidth', 1);
 h.ok   = plot3(ax, nan, nan, nan, '-', 'Color', [0.25 0.95 0.35], 'LineWidth', 2);
 h.miss = plot3(ax, nan, nan, nan, '-', 'Color', [1 0.15 0.15], 'LineWidth', 3);
 h.fp   = plot3(ax, nan, nan, nan, 'd', 'MarkerSize', 11, 'MarkerFaceColor', [1 0.2 0.85], 'MarkerEdgeColor', 'w');
-h.hud  = text(ax, 0.012, 0.985, '', 'Units', 'normalized', 'VerticalAlignment', 'top', 'Clipping', 'off', ...
-    'Color', 'w', 'FontName', 'Consolas', 'FontSize', 12, 'Margin', 6, 'BackgroundColor', [0.03 0.04 0.05], ...
-    'Interpreter', 'none', 'HitTest', 'off');
+h.hud  = text(ax, 0.012, 0.985, 'waiting for the first scans...', 'Units', 'normalized', 'VerticalAlignment', 'top', ...
+    'Clipping', 'off', 'Color', 'w', 'FontName', 'Consolas', 'FontSize', 12, 'Margin', 6, ...
+    'BackgroundColor', [0.03 0.04 0.05], 'Interpreter', 'none', 'HitTest', 'off');
 text(ax, 0.012, 0.012, ['triangles = track cones   |   marker on a post = detected   |   green ring = found   |   ' ...
     'red ring = MISSED   |   magenta diamond = false detection   |   red dots = returns above ground'], ...
     'Units', 'normalized', 'Color', [0.75 0.78 0.85], 'FontSize', 9, 'Interpreter', 'none', 'Clipping', 'off');
+drawnow;                                            % the first draw of a new window is slow: do it now
 
 %% play
-dt = o.rate / o.fps;                                % simulated seconds per frame
-times = tScan(1) : dt : tScan(end);
-nFrames = numel(times);
+Ts = 0.1;  if nL >= 2, Ts = median(diff(tScan)); end
+nFrames = 0;  times = [];
 vw = [];
-if ~isempty(o.video)
-    vw = VideoWriter(o.video, 'MPEG-4');  vw.FrameRate = o.fps;  open(vw);
+if ~live
+    times = tScan(1) : o.rate / o.fps : tScan(end);
+    nFrames = numel(times);
+    if ~isempty(o.video)
+        vw = VideoWriter(o.video, 'MPEG-4');  vw.FrameRate = o.fps;  open(vw);
+    end
 end
-shown = 0;  drawn = 0;  snapDone = false(size(o.snapshots));  frameMs = [];
-drawScan(h, W{1}, cc, tScan(1), 1, n);  shown = 1;           % warm-up: the first draw of a new window is slow
-set(ax, 'CameraPosition', [P(1, 1) - 7, P(1, 2), 2.4], 'CameraTarget', [P(1, 1) + 15, P(1, 2), -0.4], ...
-    'CameraUpVector', [0 0 1], 'CameraViewAngle', vfov);
-drawnow;
-clk = tic;  f = 0;
-while true
+shown = 0;  drawn = 0;  f = 0;  tt = [];  yaw = [];  stalls = 0;
+snapDone = false(size(o.snapshots));  frameMs = [];  gapMs = [];  buf = [];
+if nL >= 1                                          % warm-up draw of the first scan
+    drawScan(h, W{1}, cc, tScan(1), 1, nL);  shown = 1;  drawnow;
+end
+clk = tic;  tPrev = tic;  tLastFrame = tic;
+while ishandle(fig)
     tFrame = tic;
     f = f + 1;
-    if isempty(vw)                                  % live: follow the clock, skip frames if drawing is slow
+    if live
+        if mod(f, 3) == 1 || nL < 3                 % look for new scans about every third frame
+            nOld = nL;
+            [W, P, tScan, nL, done, newRun] = pollLive(liveDir, W, P, tScan, nL, runId);
+            if newRun                               % the simulation was started again: start over
+                close(fig);  replay_run([], varargin{:});  return;
+            end
+            if nL > nOld, yaw = unwrap(P(:, 3)); end
+        end
+        if isempty(tt)                              % wait until a little is buffered, then start
+            if nL >= 3 && tScan(nL) - tScan(1) >= o.delay
+                tt = tScan(nL) - o.delay;  tPrev = tic;  Ts = median(diff(tScan));  clk = tic;
+            else
+                if done && nL < 3, break; end
+                pause(0.03);  continue;
+            end
+        else
+            dtw = toc(tPrev);  tPrev = tic;
+            buffer = tScan(nL) - tt;                % behind the simulation: slow down; too close: wait
+            r = min(max(1 + 2 * (buffer - o.delay), 0.15), 2);
+            tNext = tt + dtw * r;
+            if tNext > tScan(nL) - 1e-3, stalls = stalls + 1; end
+            tt = min(tNext, tScan(nL) - 1e-3);
+            buf(end + 1) = tScan(nL) - tt; %#ok<AGROW>
+            if done && tt >= tScan(nL) - 2e-3, break; end
+        end
+    elseif isempty(vw)                              % replay: follow the clock, skip frames if drawing is slow
         tt = tScan(1) + toc(clk) * o.rate;
         if tt >= tScan(end), break; end
     else                                            % video: every frame, in order
         if f > nFrames, break; end
         tt = times(f);
     end
-    i = min(floor((tt - tScan(1)) / Ts + 1e-9) + 1, n - 1);
+    i = min(floor((tt - tScan(1)) / Ts + 1e-9) + 1, nL - 1);
     if i ~= shown                                   % a new scan has arrived
-        drawScan(h, W{i}, cc, tt, i, n);
+        drawScan(h, W{i}, cc, tt, i, nL);
         shown = i;
     end
     a = min(max((tt - tScan(i)) / Ts, 0), 1);       % the camera glides with the car between scans
+    if isempty(yaw), yaw = unwrap(P(:, 3)); end
     px = P(i, 1) + a * (P(i + 1, 1) - P(i, 1));
     py = P(i, 2) + a * (P(i + 1, 2) - P(i, 2));
     ya = yaw(i) + a * (yaw(i + 1) - yaw(i));
@@ -142,19 +185,60 @@ while true
         frameMs(end + 1) = 1e3 * toc(tFrame); %#ok<AGROW>
         pause(max(0, 1 / o.fps - toc(tFrame)));     % never faster than the chosen frame rate
     end
+    gapMs(end + 1) = 1e3 * toc(tLastFrame);  tLastFrame = tic; %#ok<AGROW>
     drawn = drawn + 1;
     for q = find(~snapDone & o.snapshots <= tt)
         drawnow;  exportgraphics(fig, fullfile(o.snapDir, sprintf('replay_snapshot_%05.1fs.png', o.snapshots(q))));
         snapDone(q) = true;
     end
-    if ~ishandle(fig), break; end
 end
 wall = toc(clk);
 if ~isempty(vw)
     close(vw);  fprintf('video written: %s (%d frames, %g fps, %.1f s of run)\n', o.video, drawn, o.fps, times(end) - times(1));
+elseif live
+    g = gapMs(2:end);
+    fprintf(['followed %d scans: %d frames in %.1f s = %.1f fps | time between frames: median %.0f ms, 95%% %.0f ms, ' ...
+        'longest %.0f ms | %d frames waited for the simulation, buffer %.2f s on average\n'], ...
+        nL, drawn, wall, drawn / wall, median(g), prctile(g, 95), max(g), stalls, mean(buf));
 else
     fprintf('played %.1f s of run in %.1f s: %d frames drawn = %.1f fps (asked for up to %g); a frame takes %.0f ms (median), %.0f ms (slowest)\n', ...
         tScan(end) - tScan(1), wall, drawn, drawn / wall, o.fps, median(frameMs), max(frameMs));
+end
+end
+
+
+function [w, sensor, t] = worldScan(s)
+% One recorded scan -> world coordinates, ground at z = 0
+sensor = s.sensor;  t = s.t;
+c = cos(sensor(3));  sn = sin(sensor(3));
+p = double(s.pts);
+w.gnd = [toWorld(p(~s.isObj, 1:2), sensor, c, sn), p(~s.isObj, 3) - s.zg];
+w.obj = [toWorld(p(s.isObj, 1:2),  sensor, c, sn), p(s.isObj, 3)  - s.zg];
+w.det = toWorld(s.dets(:, 1:2), sensor, c, sn);   w.cls = s.dets(:, 4);
+w.tru = toWorld(s.truth(:, 1:2), sensor, c, sn);  w.state = s.truth(:, 4);
+w.fp  = toWorld(s.fp(:, 1:2), sensor, c, sn);
+w.stats = s.stats;
+end
+
+
+function [W, P, tScan, nL, done, newRun] = pollLive(liveDir, W, P, tScan, nL, runId)
+% Pick up the scans the simulation has written since the last look
+newRun = false;
+done = isfile(fullfile(liveDir, 'done.mat'));       % read before listing, so the listing is complete if done
+try
+    hh = load(fullfile(liveDir, 'header.mat'), 'H');
+    if hh.H.runId ~= runId, newRun = true; return; end
+catch
+end
+d = dir(fullfile(liveDir, 'scan_*.mat'));
+for k = nL + 1 : numel(d)
+    try
+        S = load(fullfile(d(k).folder, d(k).name), 's');
+    catch
+        break;
+    end
+    [w, sensor, t] = worldScan(S.s);
+    nL = nL + 1;  W{nL} = w;  P(nL, :) = sensor;  tScan(nL, 1) = t; %#ok<AGROW>
 end
 end
 
@@ -166,7 +250,7 @@ xyw = [sensor(1) + c * xy(:, 1) - sn * xy(:, 2), sensor(2) + sn * xy(:, 1) + c *
 end
 
 
-function drawScan(h, w, cc, tt, i, n)
+function drawScan(h, w, cc, tt, i, n) %#ok<INUSL>
 set(h.gnd, 'XData', w.gnd(:, 1), 'YData', w.gnd(:, 2), 'ZData', w.gnd(:, 3));
 set(h.obj, 'XData', w.obj(:, 1), 'YData', w.obj(:, 2), 'ZData', w.obj(:, 3));
 for k = 0:2                                         % detections: a marker on a post
@@ -181,7 +265,7 @@ set(h.fp, 'XData', w.fp(:, 1), 'YData', w.fp(:, 2), 'ZData', 0.9 * ones(size(w.f
 st = w.stats;
 if st(2) > 0, rec = sprintf('%3.0f %%', 100 * st(3) / st(2)); else, rec = '  - '; end
 set(h.hud, 'String', { ...
-    sprintf('scan %d of %d   (%.1f s)', i, n, tt), ...
+    sprintf('scan %d   (%.1f s)', i, tt), ...
     sprintf('DETECTED %3d', size(w.det, 1)), ...
     sprintf('FOUND    %3d of %d   recall %s', st(3), st(2), rec), ...
     sprintf('MISSED   %3d   FALSE DETECTIONS %d', st(5), st(4))});

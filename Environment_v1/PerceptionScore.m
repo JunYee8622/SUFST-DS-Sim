@@ -201,6 +201,7 @@ classdef PerceptionScore < matlab.System
         end
 
         function releaseImpl(obj)
+            runLog('done');                               % tells replay_run('live') the run has ended
             perfTimer('report');                          % where the time went in this run
             t = obj.T;
             if isempty(t) || t.scans == 0, return; end
