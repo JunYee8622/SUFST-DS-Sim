@@ -61,6 +61,10 @@ classdef CameraViewer3D < matlab.System
 
     methods (Access = protected)
         function setupImpl(obj)
+            if smooth_viewer('enabled')                   % drawn by the second MATLAB instead
+                obj.Fig = [];
+                return;
+            end
             obj.Fig = figure('Name', 'Camera view - 3D point cloud', 'NumberTitle', 'off', ...
                 'Color', [0.09 0.10 0.12], 'Position', [80 80 960 540]);
             ax = axes('Parent', obj.Fig, 'Position', [0 0 1 1], 'Visible', 'off');
@@ -234,6 +238,13 @@ classdef CameraViewer3D < matlab.System
             cp = [obj.CameraPos(1) - lidarX, obj.CameraPos(2), obj.CameraPos(3) + obj.LastGround];
             obj.Ax.CameraPosition = cp;
             obj.Ax.CameraTarget = cp + 10 * [cosd(obj.CameraPitch) 0 -sind(obj.CameraPitch)];
+        end
+    end
+
+    methods (Static)
+        function [V, F, code] = coneModel()
+            % the cone shape drawn for a detection (also used by replay_run)
+            [V, F, code] = CameraViewer3D.coneTemplate();
         end
     end
 

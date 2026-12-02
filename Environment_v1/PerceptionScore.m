@@ -82,6 +82,9 @@ classdef PerceptionScore < matlab.System
             obj.Calibrated = ~obj.AutoCalibrate;
             runLog('reset');                              % new run: start a new replay recording
             runLog('header', struct('cones', obj.TruthXY, 'cls', obj.TruthCls, 'dist', obj.DistXY, 'track', obj.Track));
+            if smooth_viewer('enabled')
+                smooth_viewer('ensure');                  % start the second MATLAB that draws the views
+            end
             obj.Hist = zeros(3, max(obj.PoseLag, 0) + 1);
             obj.HasHist = false;
         end

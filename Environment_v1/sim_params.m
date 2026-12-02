@@ -1,3 +1,4 @@
+%% 
 %% sim_params.m - master parameter file (runs at project startup)
 % Loads all simulation parameters, the chosen track and bus definitions
 % into the base workspace for the Simulink model.
@@ -6,11 +7,15 @@
 P.dt   = 0.05;          % simulation step [s]
 % P.tEnd (stop time) is set further down, from the track length and testDrive.speed
 
+% Smooth Camera view + point cloud view, drawn by a second MATLAB that starts by itself
+% (smooth_viewer.m). false = the two figures inside this MATLAB, updated once per scan.
+smoothViewer = true;
+
 %% ===== 1. Environment =====
 % Track (change the name to switch event):
 % 'acceleration' | 'skidpad' | 'autocross_01' | 'autocross_02' |
 % 'autocross_03' | 'trackdrive_01'
-P.trackName = 'autocross_01';
+P.trackName = 'autocross_02';
 P.trackDir  = fullfile(currentProject().RootFolder, 'tracks');
 
 T = readtable(fullfile(P.trackDir, [P.trackName '.csv']), 'TextType', 'string');
@@ -70,6 +75,22 @@ lidarCfg.spinDir     = -1;                   % -1 = clockwise seen from above (H
 lidarCfg.refToSensor = [1.2 0];              % sensor position in the car frame, from the pose reference point [m]
 lidarCfg.poseLagScans = 1;              % MEASURED: Unreal delivers each LiDAR scan 1 scan period (0.1 s) after the
                                              % pose it was taken at. The blocks use the pose from that many scans ago.
+
+% Which LiDAR makes the cloud that perception gets:
+%   'pandar40p'  physics model of the real sensor (pandar40p_scan.m): beam width,
+%                reflectivity and detection limit, firing times, return modes
+%   'unreal'     the Simulation 3D Lidar block's ideal beams + post-processing
+lidarCfg.model = 'pandar40p';
+% Its settings. More (beam width, cone reflectivity, stripes, noise) in pandar40p_config.m;
+% add them here as name, value pairs to change them.
+lidarCfg.pandar = pandar40p_config( ...
+    'returnMode',  'strongest', ...          % 'strongest' | 'last' | 'dual'
+    'reflMapping', 'linear', ...             % 'linear' | 'nonlinear' (as set on the real unit)
+    'maxRange',    lidarCfg.range, ...
+    'minRange',    lidarCfg.minRange, ...
+    'scanStartAz', lidarCfg.scanStartAz, ...
+    'azFov',       [-180 180], ...           % directions that return points; the car body is not modelled
+    'sensorPos',   [lidarCfg.refToSensor, 0.30 + lidarCfg.mountOffset(3)]);
 P.lidar = lidarCfg;                          % same values, for reference
 
 % Start pose, taken from the track

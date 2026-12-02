@@ -65,6 +65,7 @@ Main project: `Environment_v1/` (open `Driverless_Simulink.prj`; `sim_params.m` 
 | Baseline detector (ground removal + clustering, numpy only) | `perception/perception.py` | Working example for perception to replace |
 | Live scoring (the only MATLAB scorer) | `PerceptionScore.m` (System block, in the model) | Wired; scores each scan against the pose it was taken at (pose lag); saves every run's report to `results/` |
 | Live viewers: LiDAR view (top-down) and Detection view (score) | `PointCloudViewer.m`, `CameraViewer3D.m` | Wired and run |
+| Smooth live view | `smooth_view.py`, `smooth_viewer.m` | Tested with the full model from a batch run; not yet watched in a normal MATLAB session |
 | Smooth replay and video of a finished run | `replay_run.m`, `runLog.m` (recorder) | Tested headless on the full model; not yet watched in a normal MATLAB session |
 | Run-time report ("Where the time goes") and scan capture | `perfTimer.m`, `PerceptionPython.m` | Prints at the end of every run |
 | Offline grader (no MATLAB) | `perception/evaluate.py` | Working; simplified sensor model (see limits below) |
@@ -82,7 +83,7 @@ Older prototypes sit beside the main project and are not part of the current des
    ```python
    detect(points, intensity, ring, timestamp, ego)
    # points    (N,3) float32  x forward, y left, z up [m], sensor frame
-   # intensity (N,)  float32  reflectivity, 0..1
+   # intensity (N,)  float32  reflectivity, 0..255 (% with linear mapping); 0..1 with the 'unreal' model and in evaluate.py
    # ring      (N,)  int32    channel 0..39 (0 = top beam, +15 deg)
    # timestamp (N,)  float32  time of each point within the 0.1 s sweep [s]
    # ego       (3,)  float64  [vx, vy, yaw rate] of the car during the sweep
@@ -106,21 +107,39 @@ Pass marks are the `LIMITS` at the top of `evaluate.py`: recall ≥ 90 %, precis
 
 ## Pandar40P sensor model
 
-The Simulation 3D Lidar block is set to sample exactly the 40 Pandar40P design elevations (`VerticalSampleAngles = lidarCfg.elev`) at 1800 azimuths (`HorizontalSampleAngles = lidarCfg.az`), so each row of the cloud is one channel and `PerceptionPython` passes the row index as the ring number. Values come from the Pandar40P user manual (v402, April 2025).
+Two sensor models can feed perception, chosen by `lidarCfg.model` in `sim_params.m`:
 
-| Property | Real Pandar40P | Simulation setting |
+- **`'pandar40p'` (default)**: `pandar40p_scan.m`, a physics model written from the Pandar40P user manual (402-en-250410). It builds the cloud from the car pose and the track objects. Unreal still draws the scene, but its point cloud is not used.
+- **`'unreal'`**: the Simulation 3D Lidar block's ideal beams plus post-processing (below).
+
+MATLAB's own `lidarSensor` (Lidar Toolbox R2026a) was tried first. In a flat-plate test it traced one zero-width ray per beam, returned nothing between a front and a rear surface, gave one point per beam, and still reported intensity 255 at 100 m after the default material reflectance was set to 0.025. It was not used.
+
+| Property | Real Pandar40P (manual) | `'pandar40p'` model |
 | --- | --- | --- |
-| Horizontal FOV / resolution | 360°, 0.2° at 10 Hz | `lidarCfg.az` = −180:0.2:179.8 (1800 columns) |
-| Frame rate | 10 Hz (20 Hz option) | Scan period `lidarCfg.Ts` = 0.1 s |
-| Vertical FOV | −25° to +15° | 40 design elevations in `lidarCfg.elev` |
-| Range | 0.3 to 200 m | 0.3 m minimum; 80 m simulation limit (`lidarCfg.range`) |
-| Range accuracy / resolution | ±2 cm; 4 mm step | σ = 2 cm noise (`lidarCfg.noiseStd`); `rangeRes` = 0.004 |
-| Points per scan | 72,000 (1800 × 40) | Up to 1800 × 40; fewer after range limits |
-| Intensity | 0–255 | Reflectivity from the Unreal block (0..1 in the Python interface; realism not checked) |
-| Sweep timing | Each azimuth measured at a different time | Motion distortion on by default (`lidarCfg.motionDistortion`) |
-| Mount | on the car | Unreal "Front bumper" point plus `lidarCfg.mountOffset` (placeholder, set from CAD) |
+| Channels | 40, −25° to +15° | Design elevations and azimuth offsets of every channel; a unit's angle correction file can be loaded (`angleFile`) |
+| Firing times | Per block and channel (App. B) | Each firing cast from where the moving sensor is at that instant |
+| Range | 0.3 to 200 m; 200 m at 10 or 20 % reflectivity by channel | Detection limit per channel from that capability, with a soft edge; 80 m simulation limit |
+| Return modes | Last, strongest, dual | `returnMode`; dual doubles the columns (odd = last, even = strongest) |
+| Range accuracy / step | ±2 cm (±5 cm below 1 m); 4 mm | σ = 1 cm (2.5 cm below 1 m); 4 mm |
+| Reflectivity | 0–255, linear (%) or nonlinear (App. D) | From returned power; `reflMapping` selects the mapping |
+| Edges | A beam partly on a front edge can give a point between two surfaces | Nine sub-rays per beam; close echoes merge |
+| Mount | on the car | `lidarCfg.refToSensor`, height 0.30 + `lidarCfg.mountOffset(3)` (placeholders) |
 
-What `LidarPostProcess` adds on top of the Unreal snapshot:
+**Not in the manual, so assumed** (all in `pandar40p_config.m`, replace with measurements): beam width (3.0 × 1.5 mrad), echo merge distance (0.6 m), softness of the detection limit, reflectivity of cones, stripes and asphalt, stripe heights, and where the sweep starts. **Not modelled:** sunlight noise, weather, dirt, retro-reflector ghosts, the car's own body (use `azFov` to blank what the mount cannot see), pitch / roll / vibration, non-flat ground, and the sensor's optional filters (off by default on the real unit). **Not yet compared with a real recording.**
+
+Run `test_pandar40p` in MATLAB (no Simulink or Python needed) to check the model against the manual's tables and a plain ray cast.
+
+Measured on `autocross_02`, 5 m/s, 30 s, team detector (`lidar_detection_adapter.py`), strongest return:
+
+| Run | Recall | Precision | Position error |
+| --- | --- | --- | --- |
+| `'unreal'` | 89.6 % | 55.8 % | 0.26 m |
+| `'pandar40p'` | 79.6 % | 75.5 % | 0.20 m |
+| `'pandar40p'`, motion distortion off | 100.0 % | 98.1 % | 0.06 m |
+
+The runs are not like for like: Unreal's cloud is blocked behind the car by the car mesh, while the new model sees all round (about three times as many visible cones). The last row shows that the losses come from the sweep distortion: the team's pipeline does not de-skew, and the scorer compares against the cone positions at the start of the sweep. The model adds about 60 ms per scan (0.51× real time against 0.82×).
+
+What `LidarPostProcess` adds on top of the Unreal snapshot (`'unreal'` model):
 
 - **Motion distortion.** Every column is re-expressed at the moment its beam fires, using the car's speed and yaw rate, so a car at 15 m/s smears the cloud by about 1.5 m over one sweep. The sweep start and direction are assumptions (`scanStartAz`, `spinDir`); set them from the Hesai driver config.
 - **Range limits and noise** along each beam.
@@ -128,7 +147,7 @@ What `LidarPostProcess` adds on top of the Unreal snapshot:
 - **Pose lag.** Unreal was measured to deliver each scan one scan period after the pose it was taken at (`lidarCfg.poseLagScans = 1`); the blocks account for it.
 - **Car-body mask (`EgoBox`).** The LiDAR mount point is inside the car mesh, so about 15,000 of the roughly 45,000 points per scan are the car itself, a dense blob behind the sensor. They are removed (box x −2.0 to 0.15 m, y ±0.9 m in the sensor frame, measured from real scans). Without this the team's detector took about 540 ms per scan; with it, about 6 ms. Set `EgoBox` to `[]` to keep the body, and re-measure it if `lidarCfg.mountOffset` changes. The real car's body will also be in a real recording, so perception needs its own handling there.
 
-Not modelled: dual return, dropout, roll/pitch/vibration, realistic intensity, and a non-flat ground.
+The `'unreal'` model has no dual return, dropout, roll/pitch/vibration, realistic intensity or non-flat ground.
 
 Frames: Simulink and the Python interface use ISO 8855 (x forward, y left, z up). The track CSV is in the same convention; the Unreal init script flips Y when placing cones.
 
@@ -165,7 +184,9 @@ Both scorers (live and offline) use the same rules:
 
 Settings live in two places only: the parameters of the Perception Score block (`PerceptionScore.m`) and the constants at the top of `evaluate.py`. `perception/test_scoring_rules.py` fails if they differ, and tests the false-positive rule in `evaluate.py` (the MATLAB copy of that rule is not run by the test and must be kept equal by hand). The live scorer also uses the same pose lag as `LidarPostProcess` (`lidarCfg.poseLagScans`), so the truth lines up with the cloud at speed.
 
-**Live windows.** Besides the Unreal scene there are two figures, one for each side of the test:
+**Smooth live view (default, `smoothViewer = true` in `sim_params.m`).** Pressing Run opens one extra window with the camera view on the left and the point cloud from above on the right. It is a separate Python process (`smooth_view.py`, needs numpy, scipy and opencv-python; pygame makes it faster), started by `smooth_viewer.m` with `SUFST_PYTHON` or MATLAB's `pyenv`. It animates between scans: the cameras glide with the car, and the cloud refreshes each time a scan arrives. When the simulation is slower than real time it plays at the simulation's speed. It stays open for the next run; close it or press q to quit. Without a suitable Python a second MATLAB runs `replay_run` instead, which is noticeably less smooth. Measured on `autocross_02` with the Pandar40P model: about 15 frames per second while the simulation runs (capped at 30), against one update per scan (about 5 per second there) for figures inside the simulation.
+
+**In-model figures** (`smoothViewer = false`). Besides the Unreal scene there are two figures, one for each side of the test:
 
 - **LiDAR view** (`PointCloudViewer.m`, block "Point Cloud Viewer"): what the sensor sees, from above. Grey = ground, red = returns above the ground, rings = detected cones (blue left, yellow right, orange other), grid every 5 m and rings at 10, 20, 30 m. No score and no truth. Set the block's `TopDown` off for the old oblique view, and `XLim` / `YLim` to zoom.
 - **Detection view** (`CameraViewer3D.m`, block "Camera View 3D"): what was found, scored against the true cones. This is a virtual chase camera on the LiDAR cloud; there is no real camera in the sim.

@@ -45,6 +45,10 @@ classdef PointCloudViewer < matlab.System
 
     methods (Access = protected)
         function setupImpl(obj)
+            if smooth_viewer('enabled')                   % drawn by the second MATLAB instead
+                obj.Fig = [];
+                return;
+            end
             obj.Fig = figure('Name', 'LiDAR view - what the sensor sees (top-down)', ...
                 'NumberTitle', 'off', 'Position', [100 80 820 820]);
             try theme(obj.Fig, 'light'); catch, set(obj.Fig, 'Color', 'w'); end

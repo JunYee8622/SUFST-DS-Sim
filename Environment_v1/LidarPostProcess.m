@@ -1,6 +1,14 @@
 classdef LidarPostProcess < matlab.System
     % LIDARPOSTPROCESS  Makes the simulated point cloud behave like the real Pandar40P's.
     %
+    % Two sensor models (lidarCfg.model in sim_params.m, or the SensorModel property):
+    %   'pandar40p'  the cloud is made by pandar40p_scan.m from the car pose and the
+    %                track objects: per-channel angles and firing times, beam width,
+    %                reflectivity and detection limit, strongest / last / dual return.
+    %                The Unreal point cloud arriving on inputs 1 and 2 is NOT used
+    %                (Unreal still draws the scene). Reflectivity is 0..255.
+    %   'unreal'     the Unreal cloud is post-processed as described below.
+    %
     % The Simulation 3D Lidar block takes an instantaneous snapshot: every beam
     % is fired at the same moment from the same place. A real spinning LiDAR
     % sweeps once round in Ts = 0.1 s, so each azimuth is measured at a
@@ -48,22 +56,42 @@ classdef LidarPostProcess < matlab.System
                                 % 45,000 points per scan are the car itself (measured on real scans), a dense blob
                                 % right behind the sensor that no cone can be in. Set [] to keep them. Re-measure
                                 % if the mount point (lidarCfg.mountOffset) changes.
+        SensorModel  = ''       % 'pandar40p' | 'unreal'; empty = lidarCfg.model from sim_params.m
     end
 
     properties (Access = private)
         Hist           % [3 x (PoseLag+1)] recent poses, oldest first
         HasHist = false
+        UsePandar = false
+        Pandar         % settings of the Pandar40P model (pandar40p_config)
+        Scene          % track objects for it
+        Stream         % its random numbers (seeded, so runs repeat)
     end
 
     methods (Access = protected)
         function setupImpl(obj)
             obj.Hist = zeros(3, max(obj.PoseLag, 1) + 1);
             obj.HasHist = false;
+            [obj.UsePandar, cfg] = obj.resolveSensor();
+            if obj.UsePandar
+                obj.Pandar = cfg;
+                obj.Scene  = struct('xy', double(evalin('base', 'objects')), ...
+                                    'geom', double(evalin('base', 'objGeom')), ...
+                                    'type', string(evalin('base', 'objType')));
+                obj.Stream = RandStream('mt19937ar', 'Seed', cfg.seed);
+                fprintf('LidarPostProcess: Pandar40P model, %s return, sensor %.2f m above ground\n', ...
+                    cfg.returnMode, cfg.sensorPos(3));
+            else
+                fprintf('LidarPostProcess: post-processing the Unreal LiDAR (ideal beams)\n');
+            end
         end
 
         function resetImpl(obj)
             obj.Hist = zeros(3, max(obj.PoseLag, 1) + 1);
             obj.HasHist = false;
+            if obj.UsePandar
+                reset(obj.Stream);
+            end
         end
 
         function [ptOut, reflOut, tPoint, ptRef, ego] = stepImpl(obj, pt, refl, pose)
@@ -94,6 +122,16 @@ classdef LidarPostProcess < matlab.System
             vb   = [cos(ym) sin(ym); -sin(ym) cos(ym)] * (dpos / obj.Ts);
             vx = vb(1); vy = vb(2); om = dyaw / obj.Ts;
             ego = [vx; vy; om];                              % what odometry / IMU would report
+
+            if obj.UsePandar
+                % p0 = pose when this sweep started (the same pose the scorer uses)
+                assert(nRow == numel(obj.Pandar.elev), 'LidarPostProcess: the cloud must have 40 rows');
+                twist = [vx vy om] * (obj.Distortion ~= 0);
+                [ptOut, reflOut, tPoint, ptRef] = pandar40p_scan(obj.Pandar, obj.Scene, p0.', ...
+                    twist, obj.Ts, obj.Stream);
+                perfTimer('stop', 'post');
+                return;
+            end
 
             x = pt(:, :, 1);  y = pt(:, :, 2);  z = pt(:, :, 3);
 
@@ -165,8 +203,13 @@ classdef LidarPostProcess < matlab.System
         function [s1, s2, s3, s4, s5] = getOutputSizeImpl(obj)
             s1 = propagatedInputSize(obj, 1);
             s2 = propagatedInputSize(obj, 2);
-            s3 = propagatedInputSize(obj, 2);
-            s4 = propagatedInputSize(obj, 1);
+            [usePandar, cfg] = obj.resolveSensor();
+            if usePandar && strcmp(cfg.returnMode, 'dual') && ~isempty(s1) && ~isempty(s2)
+                s1(2) = 2 * s1(2);                        % two blocks per firing: last, strongest
+                s2(2) = 2 * s2(2);
+            end
+            s3 = s2;
+            s4 = s1;
             s5 = [3 1];
         end
         function [t1, t2, t3, t4, t5] = getOutputDataTypeImpl(~)
@@ -180,12 +223,31 @@ classdef LidarPostProcess < matlab.System
         end
     end
 
+    methods (Access = private)
+        function [usePandar, cfg] = resolveSensor(obj)
+            % which sensor model, and its settings (from sim_params.m)
+            model = char(obj.SensorModel);
+            cfg = [];
+            have = evalin('base', 'exist(''lidarCfg'', ''var'')') == 1;
+            if have, L = evalin('base', 'lidarCfg'); end
+            if isempty(model)
+                if have && isfield(L, 'model'), model = char(L.model); else, model = 'unreal'; end
+            end
+            assert(any(strcmp(model, {'pandar40p', 'unreal'})), ...
+                'LidarPostProcess: sensor model must be ''pandar40p'' or ''unreal'', not ''%s''', model);
+            usePandar = strcmp(model, 'pandar40p');
+            if usePandar
+                if have && isfield(L, 'pandar'), cfg = L.pandar; else, cfg = pandar40p_config; end
+            end
+        end
+    end
+
     methods (Static, Access = protected)
         function header = getHeaderImpl
             header = matlab.system.display.Header('LidarPostProcess', ...
                 'Title', 'LiDAR Post-Processing', ...
-                'Text', ['Sweep motion distortion, min/max range and range noise, as on the ' ...
-                         'real spinning Pandar40P.']);
+                'Text', ['Makes the cloud perception gets: the Pandar40P physics model, or the ' ...
+                         'post-processed Unreal LiDAR (lidarCfg.model in sim_params.m).']);
         end
     end
 end

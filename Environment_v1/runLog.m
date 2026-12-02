@@ -14,12 +14,12 @@ function out = runLog(action, arg)
 persistent L H started liveDir streamOK
 if isempty(started)                  % not isempty(L): an empty list is normal
     L = {};  H = struct();  started = true;  streamOK = true;
-    liveDir = fullfile(tempdir, 'sufst_live');
+    liveDir = smooth_viewer('folder');
 end
 out = [];
 switch action
     case 'reset'
-        L = {};  H = struct();
+        L = {};  H = struct();  streamOK = true;
         if streamOK
             try
                 if ~exist(liveDir, 'dir'), mkdir(liveDir); end

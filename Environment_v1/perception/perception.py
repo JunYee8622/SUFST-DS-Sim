@@ -11,7 +11,10 @@ The block calls, once per LiDAR scan (10 Hz):
 
     points     (N, 3) float32  x forward, y left, z up [m], SENSOR frame.
                                Only valid returns (no NaN).
-    intensity  (N,)   float32  reflectivity of each point (simulated, 0..1)
+    intensity  (N,)   float32  reflectivity of each point (simulated). With the
+                               Pandar40P model (default): 0..255 as the sensor sends
+                               it, linear mapping = reflectivity in %. With
+                               lidarCfg.model = 'unreal', or in evaluate.py: 0..1
     ring       (N,)   int32    channel number of each point, 0 .. 39, in the
                                Pandar40P channel order (lidarCfg.elev in
                                sim_params.m): 0 = top beam (+15 deg),
